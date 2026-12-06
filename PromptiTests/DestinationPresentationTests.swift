@@ -1,5 +1,9 @@
 import Testing
+#if canImport(AppKit)
+import AppKit
+#elseif canImport(UIKit)
 import UIKit
+#endif
 @testable import Prompti
 
 @Suite("Destination artwork and scroll boundaries")
@@ -8,8 +12,13 @@ struct DestinationPresentationTests {
     @Test("Every built-in destination has its own compiled vector asset")
     func artworkCoverage() {
         for destination in DestinationCatalog().destinations {
+            #if canImport(AppKit)
+            #expect(NSImage(named: "Destination-\(destination.id)") != nil,
+                    "Missing artwork for \(destination.city)")
+            #else
             #expect(UIImage(named: "Destination-\(destination.id)") != nil,
                     "Missing artwork for \(destination.city)")
+            #endif
         }
     }
 

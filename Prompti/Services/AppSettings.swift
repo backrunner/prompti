@@ -21,30 +21,47 @@ final class AppSettings {
         static let preparationWiFiOnly = "generation.wifiOnly"
         static let preparationBudgetDay = "generation.budgetDay"
         static let preparationBudgetUsed = "generation.budgetUsed"
+        static let tts = "speech.ttsConfiguration"
+        static let preferencesUpdatedAt = "sync.preferencesUpdatedAt"
     }
 
     private let defaults: UserDefaults
+    private var suppressSyncPush = false
+    var onSyncablePreferenceChanged: (@MainActor (AppSettings) -> Void)?
 
-    var speechRate: Float { didSet { defaults.set(speechRate, forKey: "speech.rate") } }
+    var preferencesUpdatedAt: Date {
+        didSet { defaults.set(preferencesUpdatedAt.timeIntervalSince1970, forKey: Key.preferencesUpdatedAt) }
+    }
+
+    var speechRate: Float { didSet { defaults.set(speechRate, forKey: "speech.rate"); notifySyncIfNeeded() } }
+    var tts: TTSConfiguration { didSet { saveTTS(); notifySyncIfNeeded() } }
 
     var hasCompletedOnboarding: Bool { didSet { defaults.set(hasCompletedOnboarding, forKey: Key.onboarding) } }
-    var destinationID: String { didSet { defaults.set(destinationID, forKey: Key.destination) } }
-    var languageCode: String { didSet { defaults.set(languageCode, forKey: Key.language) } }
-    var explanationLanguage: ExplanationLanguage { didSet { defaults.set(explanationLanguage.rawValue, forKey: Key.explanationLanguage) } }
-    var difficulty: TrainingDifficulty { didSet { defaults.set(difficulty.rawValue, forKey: Key.difficulty) } }
-    var questionCount: Int { didSet { defaults.set(questionCount, forKey: Key.questionCount) } }
-    var generationMode: GenerationMode { didSet { defaults.set(generationMode.rawValue, forKey: Key.generationMode) } }
+    var destinationID: String { didSet { defaults.set(destinationID, forKey: Key.destination); notifySyncIfNeeded() } }
+    var languageCode: String { didSet { defaults.set(languageCode, forKey: Key.language); notifySyncIfNeeded() } }
+    var explanationLanguage: ExplanationLanguage { didSet { defaults.set(explanationLanguage.rawValue, forKey: Key.explanationLanguage); notifySyncIfNeeded() } }
+    var difficulty: TrainingDifficulty { didSet { defaults.set(difficulty.rawValue, forKey: Key.difficulty); notifySyncIfNeeded() } }
+    var questionCount: Int { didSet { defaults.set(questionCount, forKey: Key.questionCount); notifySyncIfNeeded() } }
+    var generationMode: GenerationMode { didSet { defaults.set(generationMode.rawValue, forKey: Key.generationMode); notifySyncIfNeeded() } }
     var questionReviewMode: QuestionReviewMode { didSet { defaults.set(questionReviewMode.rawValue, forKey: Key.questionReview) } }
     var provider: ProviderConfiguration { didSet { saveProvider() } }
     var isPreGenerationEnabled: Bool { didSet { defaults.set(isPreGenerationEnabled, forKey: Key.preGeneration) } }
-    var customDestination: Destination? { didSet { saveCustomDestination() } }
-    var inventoryTarget: Int { didSet { defaults.set(inventoryTarget, forKey: Key.inventoryTarget) } }
+    var customDestination: Destination? { didSet { saveCustomDestination(); notifySyncIfNeeded() } }
+    var inventoryTarget: Int { didSet { defaults.set(inventoryTarget, forKey: Key.inventoryTarget); notifySyncIfNeeded() } }
     var dailyPreparationLimit: Int { didSet { defaults.set(dailyPreparationLimit, forKey: Key.dailyPreparationLimit) } }
     var preparationWiFiOnly: Bool { didSet { defaults.set(preparationWiFiOnly, forKey: Key.preparationWiFiOnly) } }
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
+        let storedTimestamp = defaults.double(forKey: Key.preferencesUpdatedAt)
+        preferencesUpdatedAt = storedTimestamp > 0 ? Date(timeIntervalSince1970: storedTimestamp) : .distantPast
         speechRate = min(0.55, max(0.3, defaults.object(forKey: "speech.rate") as? Float ?? 0.44))
+        if let ttsData = defaults.data(forKey: Key.tts),
+           let decodedTTS = try? JSONDecoder().decode(TTSConfiguration.self, from: ttsData) {
+            tts = decodedTTS
+        } else {
+            tts = TTSConfiguration()
+        }
         hasCompletedOnboarding = defaults.bool(forKey: Key.onboarding)
         destinationID = defaults.string(forKey: Key.destination) ?? "tokyo"
         languageCode = defaults.string(forKey: Key.language) ?? "ja"
@@ -54,8 +71,8 @@ final class AppSettings {
         questionCount = storedCount == 0 ? 5 : min(20, max(3, storedCount))
         questionReviewMode = QuestionReviewMode(rawValue: defaults.string(forKey: Key.questionReview) ?? "") ?? .generationModel
         generationMode = GenerationMode(rawValue: defaults.string(forKey: Key.generationMode) ?? "") ?? .efficient
-        inventoryTarget = min(20, max(3, defaults.object(forKey: Key.inventoryTarget) as? Int ?? 3))
-        dailyPreparationLimit = min(50, max(3, defaults.object(forKey: Key.dailyPreparationLimit) as? Int ?? 12))
+        inventoryTarget = min(100, max(3, defaults.object(forKey: Key.inventoryTarget) as? Int ?? 3))
+        dailyPreparationLimit = min(100, max(3, defaults.object(forKey: Key.dailyPreparationLimit) as? Int ?? 12))
         preparationWiFiOnly = defaults.object(forKey: Key.preparationWiFiOnly) as? Bool ?? true
         isPreGenerationEnabled = defaults.bool(forKey: Key.preGeneration)
         if let data = defaults.data(forKey: Key.customDestination) {
@@ -87,6 +104,36 @@ final class AppSettings {
     private func saveProvider() {
         guard let data = try? JSONEncoder().encode(provider) else { return }
         defaults.set(data, forKey: Key.provider)
+    }
+
+    private func saveTTS() {
+        guard let data = try? JSONEncoder().encode(tts) else { return }
+        defaults.set(data, forKey: Key.tts)
+    }
+
+    private func notifySyncIfNeeded() {
+        guard !suppressSyncPush else { return }
+        preferencesUpdatedAt = .now
+        onSyncablePreferenceChanged?(self)
+    }
+
+    /// Applies a newer iCloud KV preference snapshot without re-broadcasting.
+    func applySyncedPreferences(_ remote: SyncedTripPreferences) {
+        suppressSyncPush = true
+        defer { suppressSyncPush = false }
+        destinationID = remote.destinationID
+        customDestination = remote.customDestination
+        languageCode = remote.languageCode
+        explanationLanguage = remote.explanationLanguage
+        difficulty = remote.difficulty
+        questionCount = min(20, max(3, remote.questionCount))
+        generationMode = remote.generationMode
+        inventoryTarget = min(100, max(3, remote.inventoryTarget))
+        speechRate = min(0.55, max(0.3, remote.speechRate))
+        var updatedTTS = tts
+        updatedTTS.autoSpeakPrompt = remote.autoSpeakPrompt
+        tts = updatedTTS
+        preferencesUpdatedAt = remote.updatedAt
     }
 
     private func saveCustomDestination() {

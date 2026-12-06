@@ -35,6 +35,21 @@ final class PracticeFlow {
         path = [.session(session.id)]
     }
 
+    /// Opens practice immediately with already-prepared questions while a single
+    /// bounded background fill prepares the remaining shortfall.
+    func startSessionWithFill(
+        ready: [QuestionRecord],
+        request: TrainingRequest,
+        configuration: ProviderConfiguration,
+        origin: PracticeOrigin
+    ) {
+        clear()
+        self.origin = origin
+        let session = PracticeSessionState(records: ready, request: request, configuration: configuration)
+        sessions[session.id] = session
+        path = [.session(session.id)]
+    }
+
     /// Pushes the session that a generation route has been filling, so approved
     /// questions keep arriving in the background without restarting the job.
     /// Idempotent: repeated calls while that session is on top are ignored, so

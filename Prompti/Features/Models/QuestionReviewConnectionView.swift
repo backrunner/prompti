@@ -43,8 +43,8 @@ struct QuestionReviewConnectionView: View {
                     }
                     SecureField(hasSavedKey && !removeSavedKey ? "Replace API key" : "Paste API key", text: $apiKey)
                         .modifier(PromptiCredentialFieldModifier())
-                        .textContentType(.oneTimeCode)
-                        .textInputAutocapitalization(.never)
+                        .promptiOneTimeCodeContentType()
+                        .promptiNoAutocapitalization()
                         .autocorrectionDisabled()
                         .focused($keyIsFocused)
                         .submitLabel(.done)

@@ -178,10 +178,10 @@ struct GenerationView: View {
             }
         }
         .navigationBarBackButtonHidden(true)
-        .toolbar(.hidden, for: .tabBar)
+        .promptiHideTabBar()
         .toolbar {
             if !phase.isWorking {
-                ToolbarItem(placement: .topBarLeading) {
+                ToolbarItem(placement: .promptiLeading) {
                     Button("Back", systemImage: "chevron.left", action: onCancel)
                         .labelStyle(.iconOnly)
                         .accessibilityIdentifier("generation.back")

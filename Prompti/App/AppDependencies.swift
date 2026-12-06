@@ -14,6 +14,10 @@ final class AppDependencies {
     let generation: QuestionGenerationService
     let usage: UsageLedger
     let inventoryConditions = InventoryConditions()
+    let backgroundInventory = BackgroundInventoryManager()
+    let tts = TTSService()
+    let mlx = MLXModelManager()
+    let settingsSync: CloudSettingsSync
 
     init(
         modelContainer: ModelContainer? = nil,
@@ -31,8 +35,19 @@ final class AppDependencies {
         let usage = UsageLedger()
         self.usage = usage
         let activeSettings = self.settings
+        let sync = CloudSettingsSync(enabled: !Self.usesCleanUITestData && settings == nil)
+        self.settingsSync = sync
+        sync.start(observing: activeSettings)
+        activeSettings.onSyncablePreferenceChanged = { [weak sync] updated in
+            sync?.push(updated)
+        }
+        #if canImport(MLXLLM) && canImport(MLXLMCommon) && canImport(MLXHuggingFace) && canImport(HuggingFace) && canImport(Tokenizers)
+        generation = QuestionGenerationService(secureStore: secureStore, usageSink: { entry in await usage.record(entry) },
+            reviewMode: { await activeSettings.questionReviewMode }, mlxRuntime: mlx.runtime)
+        #else
         generation = QuestionGenerationService(secureStore: secureStore, usageSink: { entry in await usage.record(entry) },
             reviewMode: { await activeSettings.questionReviewMode })
+        #endif
     }
 
     private static var usesCleanUITestData: Bool {

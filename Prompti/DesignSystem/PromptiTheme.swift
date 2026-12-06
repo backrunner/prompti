@@ -1,5 +1,9 @@
 import SwiftUI
+#if canImport(AppKit)
+import AppKit
+#elseif canImport(UIKit)
 import UIKit
+#endif
 
 /// Brand roles, rather than decorative colors, are the only palette exposed to views.
 /// Keep AccentColor.colorset aligned with promptAccent (see the brand contract).
@@ -34,11 +38,21 @@ extension Color {
     }
 
     private static func adaptive(light: UInt32, dark: UInt32) -> Color {
+        #if canImport(AppKit)
+        Color(nsColor: NSColor(name: nil) { appearance in
+            let isDark = appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+            let hex = isDark ? dark : light
+            return NSColor(srgbRed: CGFloat((hex >> 16) & 255) / 255,
+                           green: CGFloat((hex >> 8) & 255) / 255,
+                           blue: CGFloat(hex & 255) / 255, alpha: 1)
+        })
+        #else
         Color(uiColor: UIColor { traits in
             let hex = traits.userInterfaceStyle == .dark ? dark : light
             return UIColor(red: CGFloat((hex >> 16) & 255) / 255,
                            green: CGFloat((hex >> 8) & 255) / 255, blue: CGFloat(hex & 255) / 255, alpha: 1)
         })
+        #endif
     }
 }
 
@@ -167,7 +181,7 @@ struct GlassIconButtonStyle: ButtonStyle {
             .foregroundStyle(Color.promptAccent)
             .frame(width: 48, height: 48).contentShape(Circle())
             .opacity(isEnabled ? (configuration.isPressed ? 0.7 : 1) : 0.45)
-        if #available(iOS 26.0, *), !reduceTransparency {
+        if #available(iOS 26.0, macOS 26.0, *), !reduceTransparency {
             label.glassEffect(.regular.interactive(isEnabled), in: Circle())
         } else {
             label.background(Color.promptSurfaceRaised, in: Circle())
@@ -185,7 +199,7 @@ struct CompactGlassButtonStyle: ButtonStyle {
             .padding(.horizontal, 14).padding(.vertical, 10)
             .frame(minHeight: 44).contentShape(Capsule())
             .opacity(isEnabled ? (configuration.isPressed ? 0.7 : 1) : 0.45)
-        if #available(iOS 26.0, *), !reduceTransparency {
+        if #available(iOS 26.0, macOS 26.0, *), !reduceTransparency {
             label.glassEffect(.regular.interactive(isEnabled), in: Capsule())
         } else {
             label.background(Color.promptSurfaceRaised, in: Capsule())

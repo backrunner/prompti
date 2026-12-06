@@ -56,10 +56,10 @@ struct DestinationPickerView: View {
                 }
             }
             .navigationTitle("Choose a destination")
-            .navigationBarTitleDisplayMode(.large)
+            .promptiLargeNavigationTitle()
             .searchable(text: $searchText, prompt: "City or country")
             .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
+                ToolbarItem(placement: .promptiLeading) {
                     Button("Add a destination", systemImage: "plus") {
                         beginCustomDestination()
                     }
@@ -403,7 +403,7 @@ private struct CustomDestinationView: View {
     private func destinationField(_ title: String, text: Binding<String>, field: Field) -> some View {
         TextField(LocalizedStringKey(title), text: text)
             .font(.body.weight(.semibold))
-            .textInputAutocapitalization(.words)
+            .promptiWordsAutocapitalization()
             .autocorrectionDisabled()
             .focused($focusedField, equals: field)
             .padding(.horizontal, 18)

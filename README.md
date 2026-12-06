@@ -36,18 +36,25 @@ App 使用原生 SwiftUI 开发，由 Apple 设备端 Foundation Models 或用�
 
 - Xcode 26.6 或更高版本
 - Swift 6，Complete Strict Concurrency
-- iOS 18+
+- iOS 18+ / macOS 15+（Apple Silicon 原生支持内嵌 MLX 推理，模型权重按需联网下载、不打包进安装包）
 - [XcodeGen](https://github.com/yonaskolb/XcodeGen)
 
-Apple Foundation Models 只在 iOS 26+、支持 Apple Intelligence、模型已就绪且支持目标 locale 时出现。其他情况必须配置 BYOK。
+Apple Foundation Models 只在 iOS 26+ / macOS 26+、支持 Apple Intelligence、模型已就绪且支持目标 locale 时出现。iOS（真机）和 macOS 均支持内嵌 MLX Swift 开源量化模型（iOS 提供轻量 1B–4B 推荐，macOS 提供 4B–30B 推荐）以及局域网/本机 Ollama / LM Studio / MLX-LM Server 连接；其他情况可配置 BYOK。
 
 ## 构建
 
 ```bash
 xcodegen generate
+# iOS
 xcodebuild -project Prompti.xcodeproj \
   -scheme Prompti \
-  -destination 'platform=iOS Simulator,name=iPhone 17 Pro Max' \
+  -destination 'platform=iOS Simulator,name=iPhone 17' \
+  build
+
+# macOS（含内嵌 MLX Swift 与题库工坊）
+xcodebuild -project Prompti.xcodeproj \
+  -scheme PromptiMac \
+  -destination 'platform=macOS,arch=arm64' \
   build
 ```
 
@@ -60,9 +67,17 @@ App 标识为 `com.alkinum.prompti`，CloudKit 容器为 `iCloud.com.alkinum.pro
 ## 测试
 
 ```bash
+# iOS 单元测试
 xcodebuild test -project Prompti.xcodeproj \
   -scheme Prompti \
-  -destination 'platform=iOS Simulator,name=iPhone 17 Pro Max'
+  -destination 'platform=iOS Simulator,name=iPhone 17' \
+  -only-testing:PromptiTests
+
+# macOS 单元测试
+xcodebuild test -project Prompti.xcodeproj \
+  -scheme PromptiMac \
+  -destination 'platform=macOS,arch=arm64' \
+  -only-testing:PromptiMacTests
 ```
 
 Debug 构建可添加 `-prompti-demo` 启动参数绕过真实模型并使用安全的示例题；同时添加 `-prompti-practice` 可直接打开练习配置页。这两个参数不会进入 Release 行为。
@@ -83,8 +98,8 @@ Debug 构建可添加 `-prompti-demo` 启动参数绕过真实模型并使用安
 本轮实现、验证与剩余发布检查见 [2026-09-07 能力补齐](.agents/12-capabilities-2026-09-07.md)；原始差距清单保留在 [代码复核](.agents/11-code-review-2026-09-06.md)。
 
 - 口语题提供录音、转写和参考答案；低置信语音不计分，也不宣称提供专业发音评分。
-- “提前准备”只在 App 活跃且首页出现时执行，不承诺 iOS 系统后台调度。
-- “提前准备”默认仅 Wi-Fi、每日最多申请 12 题（设置可调整）；失败/取消仍占用该预算，低电量或低电源模式下不启动新请求。
+- “提前准备”在首页活跃、练习完成摘要页以及 iOS `BGProcessingTask` 机会窗口时按需补充；macOS 端可在收到 iPhone 同步的旅行设置后自动批量备题，并在题库工坊一次准备 5–100 题。
+- “提前准备”默认仅 Wi-Fi，远程付费 API 每日预算默认 12 题（设置可调整至 100 题），失败/取消仍占用云端预算；设备端/本机模型不受云端 API 每日预算限制，低电量或低电源模式下不启动新请求。
 - 口语通过所选模型按意图和必要细节评估同义表达；低置信、模糊或评估服务不可用时不计分。模型语义质量仍需七语言内容验收。
 - 已实现同账户回退恢复、账户分库、显式导入和 CloudKit 同步事件状态；真实账户切换、系统 mirroring 生命周期和双设备收敛仍需真机验收。
 - 预设目的地目录是随 App 发布的静态、常青内容；自定义目的地仅生成通用旅游场景，不提供实时票价、营业时间、签证、法律或安全信息。

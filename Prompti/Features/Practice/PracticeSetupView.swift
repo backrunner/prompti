@@ -6,6 +6,8 @@ struct PracticeSetupView: View {
     @Environment(PracticeFlow.self) private var practiceFlow
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Query(sort: \UserSceneRecord.createdAt, order: .reverse) private var userScenes: [UserSceneRecord]
+    @Query(sort: \QuestionRecord.createdAt, order: .reverse) private var storedQuestions: [QuestionRecord]
+    @Query(sort: \AttemptRecord.createdAt, order: .reverse) private var storedAttempts: [AttemptRecord]
     @State private var destinationID = "tokyo"
     @State private var languageCode = "ja"
     @State private var explanationLanguage = ExplanationLanguage.english
@@ -32,6 +34,18 @@ struct PracticeSetupView: View {
         dependencies.catalog.commonScenes + customScenes
     }
     private var selectedScenes: [TravelScene] { allScenes.filter { selectedSceneIDs.contains($0.id) } }
+    private var matchingReadyQuestions: [QuestionRecord] {
+        QuestionInventory.available(
+            storedQuestions,
+            attempts: storedAttempts,
+            destinationID: destination.id,
+            languageCode: languageCode,
+            explanationLanguage: explanationLanguage,
+            difficulty: difficulty,
+            sceneIDs: selectedSceneIDs,
+            kinds: selectedKinds
+        )
+    }
 
     var body: some View {
         ZStack {
@@ -354,24 +368,66 @@ struct PracticeSetupView: View {
 
     private var startButtons: some View {
         VStack(spacing: 10) {
-            Button {
-                practiceFlow.startGeneration(makeRequest(count: questionCount), configuration: dependencies.settings.provider)
-            } label: {
-                Label {
-                    HStack(spacing: 5) {
-                        Text("Generate questions")
-                        Text("· \(questionCount)")
-                            .monospacedDigit()
+            if !matchingReadyQuestions.isEmpty {
+                let ready = Array(matchingReadyQuestions.prefix(questionCount))
+                Button {
+                    let request = makeRequest(count: questionCount)
+                    if ready.count == questionCount {
+                        practiceFlow.startSession(ready, origin: .setup)
+                    } else {
+                        practiceFlow.startSessionWithFill(
+                            ready: ready,
+                            request: request,
+                            configuration: dependencies.settings.provider,
+                            origin: .setup
+                        )
                     }
-                } icon: {
-                    Image(systemName: "rectangle.stack.badge.plus")
+                } label: {
+                    Label {
+                        HStack(spacing: 5) {
+                            Text("Start ready questions")
+                            Text("· \(ready.count)")
+                                .monospacedDigit()
+                        }
+                    } icon: {
+                        Image(systemName: "bolt.fill")
+                    }
                 }
+                .buttonStyle(PrimaryActionButtonStyle())
+                .accessibilityIdentifier("practice.startReady")
+
+                Button {
+                    practiceFlow.startGeneration(makeRequest(count: questionCount), configuration: dependencies.settings.provider)
+                } label: {
+                    Label {
+                        HStack(spacing: 5) {
+                            Text("Generate fresh questions")
+                            Text("· \(questionCount)")
+                                .monospacedDigit()
+                        }
+                    } icon: {
+                        Image(systemName: "rectangle.stack.badge.plus")
+                    }
+                }
+                .buttonStyle(SecondaryActionButtonStyle())
+                .accessibilityIdentifier("practice.generate")
+            } else {
+                Button {
+                    practiceFlow.startGeneration(makeRequest(count: questionCount), configuration: dependencies.settings.provider)
+                } label: {
+                    Label {
+                        HStack(spacing: 5) {
+                            Text("Generate questions")
+                            Text("· \(questionCount)")
+                                .monospacedDigit()
+                        }
+                    } icon: {
+                        Image(systemName: "rectangle.stack.badge.plus")
+                    }
+                }
+                .buttonStyle(PrimaryActionButtonStyle())
+                .accessibilityIdentifier("practice.generate")
             }
-            .buttonStyle(PrimaryActionButtonStyle())
-            .accessibilityIdentifier("practice.generate")
-
-
-
         }
     }
 
@@ -472,7 +528,7 @@ private struct CustomSceneView: View {
             Form {
                 Section("Short situation") {
                     TextField("e.g. buying a local pastry", text: $input)
-                        .textInputAutocapitalization(.sentences)
+                        .promptiSentenceAutocapitalization()
                     Text("\(input.count) / 80")
                         .font(.caption)
                         .foregroundStyle(input.count > 80 ? Color.promptError : Color.promptMuted)
@@ -490,7 +546,7 @@ private struct CustomSceneView: View {
             .scrollContentBackground(.hidden)
             .background(PromptiBackground())
             .navigationTitle("Custom scene")
-            .navigationBarTitleDisplayMode(.inline)
+            .promptiInlineNavigationTitle()
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Cancel") { dismiss() }

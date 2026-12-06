@@ -22,6 +22,16 @@ struct SecureStore: Sendable {
     func readReviewKey() -> String? { read(account: account(scope: Self.reviewScope)) }
     func deleteReviewKey() { delete(account: account(scope: Self.reviewScope)) }
 
+    func saveTTSKey(_ value: String, for configuration: TTSConfiguration) throws {
+        try save(value, account: account(scope: configuration.credentialScope))
+    }
+    func readTTSKey(for configuration: TTSConfiguration) -> String? {
+        read(account: account(scope: configuration.credentialScope))
+    }
+    func deleteTTSKey(for configuration: TTSConfiguration) {
+        delete(account: account(scope: configuration.credentialScope))
+    }
+
     private func save(_ value: String, account: String) throws {
         let data = Data(value.utf8)
         let query: [String: Any] = [

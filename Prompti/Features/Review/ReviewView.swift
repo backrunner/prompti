@@ -57,6 +57,7 @@ private struct ReviewPractice: Hashable {
 struct ReviewView: View {
     @Binding var selectedTab: AppTab
     @Environment(\.modelContext) private var modelContext
+    @Environment(AppDependencies.self) private var dependencies
     @Query(sort: \QuestionRecord.createdAt, order: .reverse) private var questions: [QuestionRecord]
     @Query(sort: \AttemptRecord.createdAt, order: .reverse) private var attempts: [AttemptRecord]
 
@@ -185,6 +186,7 @@ struct ReviewView: View {
         .navigationDestination(item: $selectedPractice) { session in
             PracticeSessionView(records: session.records)
         }
+        .onDisappear { dependencies.tts.stop() }
         .safeAreaInset(edge: .bottom) {
             if !practiceableQuestions.isEmpty {
                 Button {
@@ -227,31 +229,20 @@ struct ReviewView: View {
         } else {
             List {
                 ForEach(visibleQuestions) { question in
-                    Group {
-                        if mode == .reported {
-                            reviewRow(question)
-                        } else {
-                            Button {
-                                selectedPractice = ReviewPractice(records: [question])
-                            } label: {
-                                reviewRow(question)
+                    reviewRow(question)
+                        .listRowInsets(EdgeInsets(top: 0, leading: PromptiSpacing.page,
+                                                 bottom: 12, trailing: PromptiSpacing.page))
+                        .listRowSeparator(.hidden)
+                        .listRowBackground(Color.clear)
+                        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                            if canDeleteRecords {
+                                Button("Delete", systemImage: "trash", role: .destructive) {
+                                    deleteRecords(questionIDs: [question.id])
+                                }
+                                .tint(Color.promptDestructiveAction)
+                                .accessibilityIdentifier("review.delete.\(question.id.uuidString)")
                             }
-                            .buttonStyle(.plain)
                         }
-                    }
-                    .listRowInsets(EdgeInsets(top: 0, leading: PromptiSpacing.page,
-                                             bottom: 12, trailing: PromptiSpacing.page))
-                    .listRowSeparator(.hidden)
-                    .listRowBackground(Color.clear)
-                    .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-                        if canDeleteRecords {
-                            Button("Delete", systemImage: "trash", role: .destructive) {
-                                deleteRecords(questionIDs: [question.id])
-                            }
-                            .tint(Color.promptDestructiveAction)
-                            .accessibilityIdentifier("review.delete.\(question.id.uuidString)")
-                        }
-                    }
                 }
             }
             .listStyle(.plain)
@@ -267,7 +258,58 @@ struct ReviewView: View {
 
     private func reviewRow(_ question: QuestionRecord) -> some View {
         let status = status(for: question)
-        return VStack(alignment: .leading, spacing: 9) {
+        return HStack(alignment: .center, spacing: 12) {
+            Group {
+                if mode == .reported {
+                    reviewCardBody(question, status: status)
+                        .accessibilityElement(children: .combine)
+                        .accessibilityIdentifier("review.question.\(question.id.uuidString)")
+                } else {
+                    Button {
+                        selectedPractice = ReviewPractice(records: [question])
+                    } label: {
+                        reviewCardBody(question, status: status)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityElement(children: .combine)
+                    .accessibilityIdentifier("review.question.\(question.id.uuidString)")
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+
+            if mode != .reported {
+                let listenID = "review.\(question.id.uuidString)"
+                let active = dependencies.tts.activeID == listenID && (dependencies.tts.isSpeaking || dependencies.tts.isLoading)
+                Button {
+                    let parsed = question.question
+                    let spokenText = parsed.kind == .multipleChoice ? parsed.prompt : (parsed.sampleAnswer ?? parsed.correctAnswer)
+                    let country = dependencies.catalog.destinations.first(where: { $0.id == question.destinationID })?.country
+                    let config = dependencies.settings.tts
+                    let apiKey = config.mode == .openAICompatible ? dependencies.secureStore.readTTSKey(for: config) : nil
+                    dependencies.tts.toggleSpeak(
+                        id: listenID,
+                        text: spokenText,
+                        languageCode: question.languageCode,
+                        country: country,
+                        rate: dependencies.settings.speechRate,
+                        configuration: config,
+                        apiKey: apiKey
+                    )
+                } label: {
+                    Label(active ? "Stop audio" : "Listen", systemImage: active ? "stop.fill" : "speaker.wave.2.fill")
+                }
+                .labelStyle(.iconOnly)
+                .buttonStyle(GlassIconButtonStyle())
+                .accessibilityIdentifier("review.listen.\(question.id.uuidString)")
+            }
+        }
+        .padding(18)
+        .foregroundStyle(Color.promptText)
+        .promptiSurface()
+    }
+
+    private func reviewCardBody(_ question: QuestionRecord, status: ReviewStatus) -> some View {
+        VStack(alignment: .leading, spacing: 9) {
             HStack {
                 Label(question.localizedSceneTitle, systemImage: question.question.kind.symbol)
                 Spacer()
@@ -293,17 +335,12 @@ struct ReviewView: View {
                 }
             }
         }
-        .padding(18)
-        .foregroundStyle(Color.promptText)
-        .promptiSurface()
-        .accessibilityElement(children: .combine)
-        .accessibilityIdentifier("review.question.\(question.id.uuidString)")
     }
 
     @ToolbarContentBuilder
     private var filterToolbar: some ToolbarContent {
         if canDeleteRecords {
-            ToolbarItem(placement: .topBarTrailing) {
+            ToolbarItem(placement: .promptiTrailing) {
                 Button {
                     pendingClearIDs = Set(visibleQuestions.map(\.id))
                     isConfirmingClear = true
@@ -318,7 +355,7 @@ struct ReviewView: View {
                 .accessibilityIdentifier("review.clearAll")
             }
         }
-        ToolbarItem(placement: .topBarTrailing) {
+        ToolbarItem(placement: .promptiTrailing) {
             Menu {
                 Picker("Destination", selection: $destinationFilter) {
                     Text("All destinations").tag("all")

@@ -59,9 +59,9 @@ struct HomeView: View {
             .scrollIndicators(.hidden)
         }
         .navigationTitle("Today")
-        .navigationBarTitleDisplayMode(.inline)
+        .promptiInlineNavigationTitle()
         .toolbar {
-            ToolbarItem(placement: .topBarTrailing) {
+            ToolbarItem(placement: .promptiTrailing) {
                 Button("Settings", systemImage: "gearshape.fill") { showSettings = true }
                     .accessibilityIdentifier("home.settings")
             }
@@ -262,56 +262,9 @@ struct HomeView: View {
     }
 
     private func prepareInventoryIfNeeded() async {
-        let settings = dependencies.settings
-        guard settings.isPreGenerationEnabled, scenePhase == .active, selectedTab == .today,
-              dependencies.inventoryConditions.allowsPreparation(wifiOnly: settings.preparationWiFiOnly, onDevice: settings.provider.kind == .apple),
-              availableQuestions.count < settings.inventoryTarget else { return }
-        guard settings.provider.kind == .apple || dependencies.secureStore.readAPIKey(for: settings.provider) != nil else { return }
-        let count = settings.reservePreparationCount(min(3, settings.inventoryTarget - availableQuestions.count))
-        guard count > 0 else {
-            inventoryMessage = "Advance preparation has reached today's limit. You can still start practice yourself."
-            return
-        }
-        inventoryMessage = "Preparing a few approved questions while Prompti is open."
-        let destination = dependencies.settings.selectedDestination(in: dependencies.catalog)
-        let language = destination.languages.first(where: { $0.code == dependencies.settings.languageCode }) ?? destination.languages[0]
-        var request = TrainingRequest(
-            destination: destination,
-            language: language,
-            explanationLanguage: dependencies.settings.explanationLanguage,
-            scenes: dependencies.catalog.suggestedScenes,
-            customScene: nil,
-            difficulty: dependencies.settings.difficulty,
-            kinds: [.cloze, .multipleChoice],
-            count: count,
-            generationMode: dependencies.settings.generationMode
-        )
-        request.previousQuestions = questions.filter { $0.destinationID == destination.id && $0.languageCode == language.code }
-            .sorted { $0.createdAt < $1.createdAt }.map(\.question)
-        request.preparedSceneCounts = Dictionary(grouping: availableQuestions, by: \.sceneID).mapValues(\.count)
-        request.previousPrompts = Array(questions.filter { $0.destinationID == destination.id && $0.languageCode == language.code }.prefix(30).map(\.prompt))
-        do {
-            let activeRequest = request
-            _ = try await dependencies.generation.generate(request, configuration: dependencies.settings.provider,
-                excluding: Set(questions.filter { $0.destinationID == destination.id && $0.languageCode == language.code }.map { $0.question.contentSignature }),
-                reserveAdditionalAttempt: {
-                    await MainActor.run { settings.reservePreparationCount(1) == 1 }
-                }) { event in
-                    if case .approved(let approved) = event {
-                        try await MainActor.run {
-                            try Task.checkCancellation()
-                            _ = try QuestionInventory.save(approved, request: activeRequest, context: modelContext)
-                        }
-                    }
-                }
-            try Task.checkCancellation()
-            inventoryMessage = "Your approved question tray has been topped up."
-        } catch is CancellationError {
-            return
-        } catch {
-            modelContext.rollback()
-            inventoryMessage = String(localized: "Advance preparation paused: \(error.localizedDescription)")
-        }
+        guard scenePhase == .active, selectedTab == .today else { return }
+        _ = await dependencies.backgroundInventory.topUpIfNeeded(dependencies: dependencies, context: modelContext)
+        inventoryMessage = dependencies.backgroundInventory.statusMessage
     }
 
     private func startPractice(count: Int) {
@@ -331,6 +284,15 @@ struct HomeView: View {
         openPractice {
             if ready.count == count {
                 practiceFlow.startSession(ready, origin: .quickQuestion)
+            } else if !ready.isEmpty {
+                // Start immediately with already-prepared questions (including sets
+                // synced from macOS) while topping up only the remaining delta.
+                practiceFlow.startSessionWithFill(
+                    ready: ready,
+                    request: request,
+                    configuration: dependencies.settings.provider,
+                    origin: .quickQuestion
+                )
             } else {
                 practiceFlow.startGeneration(request, configuration: dependencies.settings.provider, origin: .quickQuestion)
             }

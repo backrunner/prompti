@@ -116,19 +116,7 @@ struct TypeSafeReviewClient: FastQuestionReviewer {
     }
 
     static func fitsDifficulty(_ question: GeneratedQuestion, request: TrainingRequest) -> Bool {
-        let limits: (words: Int, characters: Int) = switch request.difficulty {
-        case .survival: (8, 30)
-        case .basic: (15, 55)
-        case .natural: (25, 90)
-        case .fluent: (40, 140)
-        }
-        let sentences: [String] = switch question.kind {
-        case .multipleChoice: [question.prompt] + question.options.map(\.text)
-        case .cloze: [question.correctAnswer]
-        case .spoken: [question.correctAnswer, question.sampleAnswer ?? question.correctAnswer]
-        }
-        let cjk = request.language.code.hasPrefix("ja") || request.language.code.hasPrefix("zh")
-        return sentences.allSatisfy { cjk ? $0.count <= limits.characters : $0.split(whereSeparator: \.isWhitespace).count <= limits.words }
+        ContentSafety.fitsDifficulty(question, request: request)
     }
 
     private func send(state: [String: Any], questions: [String: Check], operation: String) async throws -> Data {
@@ -148,11 +136,7 @@ struct TypeSafeReviewClient: FastQuestionReviewer {
             let active = request
             let (data, response) = try await ProviderDeadline.run(until: .now.advanced(by: Self.timeout)) {
                 if let transport { return try await transport(active) }
-                let configuration = URLSessionConfiguration.ephemeral
-                configuration.httpCookieStorage = nil
-                configuration.urlCache = nil
-                configuration.timeoutIntervalForResource = 30
-                return try await RemoteAIClient.response(for: active, configuration: configuration)
+                return try await RemoteAIClient.response(for: active, timeout: 30)
             }
             try Task.checkCancellation()
             usage.complete(data: data, statusCode: response.statusCode)

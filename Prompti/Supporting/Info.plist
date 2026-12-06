@@ -24,6 +24,13 @@
     <string>public.app-category.education</string>
     <key>LSRequiresIPhoneOS</key>
     <true/>
+    <key>NSAppTransportSecurity</key>
+    <dict>
+        <key>NSAllowsLocalNetworking</key>
+        <true/>
+    </dict>
+    <key>NSLocalNetworkUsageDescription</key>
+    <string>Prompti connects to local AI or TTS servers only when you explicitly configure a local or LAN server.</string>
     <key>NSMicrophoneUsageDescription</key>
     <string>Prompti uses the microphone only while you practise a spoken answer.</string>
     <key>NSSpeechRecognitionUsageDescription</key>
@@ -37,8 +44,13 @@
     </dict>
     <key>UIApplicationSupportsIndirectInputEvents</key>
     <true/>
+    <key>BGTaskSchedulerPermittedIdentifiers</key>
+    <array>
+        <string>com.alkinum.prompti.inventory-prepare</string>
+    </array>
     <key>UIBackgroundModes</key>
     <array>
+        <string>processing</string>
         <string>remote-notification</string>
     </array>
     <key>UILaunchScreen</key>

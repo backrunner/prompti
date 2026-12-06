@@ -67,10 +67,40 @@ struct RemoteAIClient: QuestionProvider {
             system: PromptBuilder.systemInstructions,
             user: prompt,
             schemaName: "prompti_question_batch",
-            schema: Self.questionSchema(for: request.kinds)
+            schema: Self.questionSchema(for: request.kinds),
+            temperatureOverride: request.samplingTemperature
         )
-        let payload = try JSONDecoder().decode(QuestionBatchPayload.self, from: result.data)
-        return payload.questions.compactMap(\.question)
+        return try ResilientResponseDecoder.decodeQuestions(from: result.data, request: request)
+    }
+
+    func planScenarioBriefs(
+        for request: TrainingRequest,
+        slots: [SlotScenarioPlan],
+        avoidOpenings: [String],
+        avoidKeywords: [String]
+    ) async -> [String] {
+        guard !slots.isEmpty else { return [] }
+        do {
+            let prompt = PromptBuilder.scenarioOutlinePrompt(
+                request,
+                slots: slots,
+                avoidOpenings: avoidOpenings,
+                avoidKeywords: avoidKeywords
+            )
+            let result = try await ProviderDeadline.run(until: .now.advanced(by: .seconds(12))) {
+                try await requestJSON(
+                    system: PromptBuilder.systemInstructions,
+                    user: prompt,
+                    schemaName: "prompti_scenario_outline",
+                    schema: Self.scenarioOutlineSchema,
+                    temperatureOverride: 0.95
+                )
+            }
+            return ResilientResponseDecoder.decodeScenarioBriefs(from: result.data)
+        } catch {
+            // Outline planning is an opportunistic diversity boost; never fail generation on timeout/error.
+            return []
+        }
     }
 
     func reviewScene(_ scene: String) async throws -> SceneReview {
@@ -80,19 +110,14 @@ struct RemoteAIClient: QuestionProvider {
             schemaName: "prompti_scene_review",
             schema: Self.reviewSchema
         )
-        let payload = try JSONDecoder().decode(ReviewPayload.self, from: result.data)
-        return SceneReview(
-            isAllowed: payload.allowed,
-            normalized: payload.normalized ?? scene,
-            reason: payload.reason
-        )
+        return try ResilientResponseDecoder.decodeSceneReview(from: result.data, fallbackScene: scene)
     }
 
     func reviewQuestions(_ questions: [GeneratedQuestion], request: TrainingRequest) async throws -> [QuestionReview] {
         let result = try await requestJSON(system: PromptBuilder.systemInstructions,
             user: PromptBuilder.qualityReviewPrompt(questions, request: request),
             schemaName: "prompti_question_review", schema: Self.qualityReviewSchema)
-        return try JSONDecoder().decode(QuestionReviews.self, from: result.data).decisions
+        return try ResilientResponseDecoder.decodeQuestionReviews(from: result.data)
     }
 
     func evaluateSpeech(_ question: GeneratedQuestion, transcript: String, languageCode: String,
@@ -101,7 +126,7 @@ struct RemoteAIClient: QuestionProvider {
             user: PromptBuilder.speechEvaluationPrompt(question, transcript: transcript, languageCode: languageCode,
                                                        explanationLanguage: explanationLanguage),
             schemaName: "prompti_speech_evaluation", schema: Self.semanticSchema)
-        return try JSONDecoder().decode(SemanticVerdict.self, from: result.data)
+        return try ResilientResponseDecoder.decodeSemanticVerdict(from: result.data)
     }
 
     func probe() async throws -> StructuredOutputSupport {
@@ -111,8 +136,8 @@ struct RemoteAIClient: QuestionProvider {
             schemaName: "prompti_capability_probe",
             schema: Self.reviewSchema
         )
-        let payload = try JSONDecoder().decode(ReviewPayload.self, from: result.data)
-        guard payload.allowed else { throw GenerationError.malformedResponse }
+        let review = try ResilientResponseDecoder.decodeSceneReview(from: result.data, fallbackScene: "hotel check-in")
+        guard review.isAllowed else { throw GenerationError.malformedResponse }
         return result.support
     }
 
@@ -120,7 +145,8 @@ struct RemoteAIClient: QuestionProvider {
         system: String,
         user: String,
         schemaName: String,
-        schema: [String: Any]
+        schema: [String: Any],
+        temperatureOverride: Double? = nil
     ) async throws -> StructuredJSONResult {
         let endpoint = try endpointURL()
         var request = URLRequest(url: endpoint)
@@ -143,23 +169,41 @@ struct RemoteAIClient: QuestionProvider {
                 user: user,
                 schemaName: schemaName,
                 schema: schema,
-                usesStructuredOutputs: primaryUsesStructuredOutputs
+                usesStructuredOutputs: primaryUsesStructuredOutputs,
+                temperatureOverride: temperatureOverride
             )
             fallbackBody = primaryUsesStructuredOutputs
-                ? try responsesBody(system: system, user: user, schemaName: schemaName, schema: schema, usesStructuredOutputs: false)
+                ? try responsesBody(
+                    system: system,
+                    user: user,
+                    schemaName: schemaName,
+                    schema: schema,
+                    usesStructuredOutputs: false,
+                    temperatureOverride: temperatureOverride
+                )
                 : nil
-        case .openAIChat, .openRouter:
-            request.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
+        case .openAIChat, .openRouter, .localServer:
+            if !apiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                request.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
+            }
             primaryUsesStructuredOutputs = usesSchema
             primaryBody = try chatBody(
                 system: system,
                 user: user,
                 schemaName: schemaName,
                 schema: schema,
-                usesStructuredOutputs: primaryUsesStructuredOutputs
+                usesStructuredOutputs: primaryUsesStructuredOutputs,
+                temperatureOverride: temperatureOverride
             )
             fallbackBody = primaryUsesStructuredOutputs
-                ? try chatBody(system: system, user: user, schemaName: schemaName, schema: schema, usesStructuredOutputs: false)
+                ? try chatBody(
+                    system: system,
+                    user: user,
+                    schemaName: schemaName,
+                    schema: schema,
+                    usesStructuredOutputs: false,
+                    temperatureOverride: temperatureOverride
+                )
                 : nil
         case .anthropic:
             request.setValue(apiKey, forHTTPHeaderField: "x-api-key")
@@ -168,6 +212,7 @@ struct RemoteAIClient: QuestionProvider {
             primaryBody = [
                 "model": configuration.model,
                 "max_tokens": Self.outputLimit(for: schemaName),
+                "temperature": Self.targetTemperature(for: schemaName, override: temperatureOverride),
                 // No recommended Anthropic model requires reasoning. Keep
                 // this protocol on its explicit disabled form because the
                 // Messages API does not use OpenAI's effort field.
@@ -176,7 +221,7 @@ struct RemoteAIClient: QuestionProvider {
                 "messages": [["role": "user", "content": try Self.schemaPrompt(user, schema: schema)]]
             ]
             fallbackBody = nil
-        case .apple:
+        case .apple, .mlxOnDevice:
             throw GenerationError.unsupportedProvider
         }
 
@@ -225,11 +270,19 @@ struct RemoteAIClient: QuestionProvider {
             if let transport {
                 (data, http) = try await transport(request)
             } else {
-                let configuration = URLSessionConfiguration.ephemeral
-                configuration.httpCookieStorage = nil
-                configuration.urlCache = nil
-                configuration.timeoutIntervalForResource = request.timeoutInterval
-                (data, http) = try await Self.response(for: request, configuration: configuration)
+                // One bounded short backoff for transient rate limits (429 with
+                // non-quota code) or temporary gateway overload (502/503/529)
+                // keeps live remote sessions smooth without masking auth/quota errors.
+                let first = try await Self.response(for: request, timeout: request.timeoutInterval)
+                if operation != "prompti_capability_probe",
+                   Self.isTransientRetryableStatus(first.1.statusCode, data: first.0) {
+                    let delay = Self.retryAfterSeconds(from: first.1)
+                    try await Task.sleep(for: .seconds(delay))
+                    try Task.checkCancellation()
+                    (data, http) = try await Self.response(for: request, timeout: request.timeoutInterval)
+                } else {
+                    (data, http) = first
+                }
             }
             usage.complete(data: data, statusCode: http.statusCode)
             await usageSink?(usage)
@@ -246,9 +299,20 @@ struct RemoteAIClient: QuestionProvider {
         }
     }
 
+    /// Reuses ephemeral HTTP/2 + TLS connections across concurrent and sequential
+    /// generation/review calls while keeping cookies, caches, and redirects disabled.
+    static func response(for request: URLRequest, timeout: TimeInterval) async throws -> (Data, HTTPURLResponse) {
+        let session = ProviderHTTPPool.session(forTimeout: timeout)
+        return try await streamResponse(for: request, session: session)
+    }
+
     static func response(for request: URLRequest, configuration: URLSessionConfiguration) async throws -> (Data, HTTPURLResponse) {
         let session = URLSession(configuration: configuration, delegate: ProviderRedirectPolicy(), delegateQueue: nil)
         defer { session.invalidateAndCancel() }
+        return try await streamResponse(for: request, session: session)
+    }
+
+    private static func streamResponse(for request: URLRequest, session: URLSession) async throws -> (Data, HTTPURLResponse) {
         let (bytes, response) = try await session.bytes(for: request)
         guard let response = response as? HTTPURLResponse,
               response.expectedContentLength <= 2_000_000 else { throw GenerationError.malformedResponse }
@@ -289,10 +353,24 @@ struct RemoteAIClient: QuestionProvider {
     func endpointURL() throws -> URL {
         guard configuration.kind != .openRouter || configuration.baseURL == ProviderKind.openRouter.defaultBaseURL,
               var base = URL(string: configuration.baseURL.trimmingCharacters(in: .whitespacesAndNewlines)),
-              base.scheme?.lowercased() == "https",
+              let scheme = base.scheme?.lowercased(),
               let host = base.host?.lowercased(),
-              base.user == nil, base.password == nil, base.query == nil, base.fragment == nil,
-              !Self.isPrivateHost(host) else { throw GenerationError.invalidEndpoint }
+              base.user == nil, base.password == nil, base.query == nil, base.fragment == nil else {
+            throw GenerationError.invalidEndpoint
+        }
+
+        if configuration.kind == .localServer {
+            // Explicit private/local provider: permit http/https on localhost,
+            // .local, or RFC1918 LAN addresses while still refusing public HTTP.
+            if Self.isPrivateHost(host) {
+                guard scheme == "http" || scheme == "https" else { throw GenerationError.invalidEndpoint }
+            } else {
+                guard scheme == "https" else { throw GenerationError.invalidEndpoint }
+            }
+        } else {
+            // Public BYOK providers strictly enforce HTTPS and block private hosts.
+            guard scheme == "https", !Self.isPrivateHost(host) else { throw GenerationError.invalidEndpoint }
+        }
 
         var components = URLComponents(url: base, resolvingAgainstBaseURL: false)!
         components.path = base.path.replacingOccurrences(of: "/+$", with: "", options: .regularExpression)
@@ -301,9 +379,9 @@ struct RemoteAIClient: QuestionProvider {
         let route: String
         switch configuration.kind {
         case .openAIResponses: route = "responses"
-        case .openAIChat, .openRouter: route = "chat/completions"
+        case .openAIChat, .openRouter, .localServer: route = "chat/completions"
         case .anthropic: route = "messages"
-        case .apple: throw GenerationError.unsupportedProvider
+        case .apple, .mlxOnDevice: throw GenerationError.unsupportedProvider
         }
         if base.path.hasSuffix("/v1") {
             return base.appending(path: route)
@@ -346,6 +424,15 @@ struct RemoteAIClient: QuestionProvider {
         schemaName == "prompti_question_batch" ? 4_000 : 2_000
     }
 
+    private static func isCreativeOperation(_ schemaName: String) -> Bool {
+        schemaName == "prompti_question_batch" || schemaName == "prompti_scenario_outline"
+    }
+
+    private static func targetTemperature(for schemaName: String, override: Double?) -> Double {
+        let defaultValue = isCreativeOperation(schemaName) ? 0.85 : 0.1
+        return min(1.0, max(0.0, override ?? defaultValue))
+    }
+
     private static func schemaPrompt(_ user: String, schema: [String: Any]) throws -> String {
         let data = try JSONSerialization.data(withJSONObject: schema, options: [.sortedKeys])
         guard let json = String(data: data, encoding: .utf8) else { throw GenerationError.malformedResponse }
@@ -357,7 +444,8 @@ struct RemoteAIClient: QuestionProvider {
         user: String,
         schemaName: String,
         schema: [String: Any],
-        usesStructuredOutputs: Bool
+        usesStructuredOutputs: Bool,
+        temperatureOverride: Double? = nil
     ) throws -> [String: Any] {
         var result: [String: Any] = [
             "model": configuration.model,
@@ -372,14 +460,27 @@ struct RemoteAIClient: QuestionProvider {
         } else {
             result["max_tokens"] = Self.outputLimit(for: schemaName)
         }
+        let host = URL(string: configuration.baseURL)?.host?.lowercased()
+        let creative = Self.isCreativeOperation(schemaName)
+        let temperature = Self.targetTemperature(for: schemaName, override: temperatureOverride)
+
         // Apply the same reasoning policy to every operation and JSON
         // fallback: disable it where supported, otherwise use the lowest
         // supported effort for models that require it.
-        let host = URL(string: configuration.baseURL)?.host?.lowercased()
-        if configuration.kind == .openRouter || host == "openrouter.ai" {
+        if configuration.kind == .localServer {
+            // Local runtimes (Ollama, LM Studio, llama.cpp, MLX-LM) often reject
+            // cloud-specific reasoning parameters; omit them for maximum compatibility.
+            result["temperature"] = temperature
+            if creative { result["presence_penalty"] = 0.45 }
+        } else if configuration.kind == .openRouter || host == "openrouter.ai" {
             result["provider"] = ["require_parameters": true, "sort": "latency"]
             result["reasoning"] = ModelReasoningPolicy.requiresReasoning(configuration.model)
                 ? ["effort": "low"] : ["enabled": false]
+            if !ModelReasoningPolicy.requiresReasoning(configuration.model) {
+                // Omit presence_penalty on OpenRouter so `require_parameters: true`
+                // never narrows away fast endpoints that don't advertise penalty support.
+                result["temperature"] = temperature
+            }
         } else if host == "api.deepseek.com" {
             result["thinking"] = ModelReasoningPolicy.requiresReasoning(configuration.model)
                 ? ["type": "enabled"] : ["type": "disabled"]
@@ -387,10 +488,19 @@ struct RemoteAIClient: QuestionProvider {
             // The thinking toggle alone disables optional reasoning.
             if ModelReasoningPolicy.requiresReasoning(configuration.model) {
                 result["reasoning_effort"] = "low"
+            } else {
+                result["temperature"] = temperature
+                if creative { result["presence_penalty"] = 0.45 }
             }
         } else if host != "api.openai.com" || !ModelReasoningPolicy.isLegacyNonReasoningOpenAI(configuration.model) {
             // Gemini's OpenAI-compatible API also maps none to thinking off.
             result["reasoning_effort"] = ModelReasoningPolicy.effort(configuration.model)
+            if !ModelReasoningPolicy.requiresReasoning(configuration.model) {
+                result["temperature"] = temperature
+            }
+        } else {
+            result["temperature"] = temperature
+            if creative { result["presence_penalty"] = 0.45 }
         }
         if usesStructuredOutputs {
             result["response_format"] = [
@@ -408,7 +518,8 @@ struct RemoteAIClient: QuestionProvider {
         user: String,
         schemaName: String,
         schema: [String: Any],
-        usesStructuredOutputs: Bool
+        usesStructuredOutputs: Bool,
+        temperatureOverride: Double? = nil
     ) throws -> [String: Any] {
         var result: [String: Any] = [
             "model": configuration.model,
@@ -422,9 +533,13 @@ struct RemoteAIClient: QuestionProvider {
                     : ["type": "json_object"]
             ]
         ]
-        if URL(string: configuration.baseURL)?.host?.lowercased() != "api.openai.com"
-            || !ModelReasoningPolicy.isLegacyNonReasoningOpenAI(configuration.model) {
-            result["reasoning"] = ["effort": ModelReasoningPolicy.effort(configuration.model)]
+        let isLegacyNonReasoning = ModelReasoningPolicy.isLegacyNonReasoningOpenAI(configuration.model)
+        let effort = ModelReasoningPolicy.effort(configuration.model)
+        if URL(string: configuration.baseURL)?.host?.lowercased() != "api.openai.com" || !isLegacyNonReasoning {
+            result["reasoning"] = ["effort": effort]
+        }
+        if isLegacyNonReasoning || effort == "none" {
+            result["temperature"] = Self.targetTemperature(for: schemaName, override: temperatureOverride)
         }
         return result
     }
@@ -446,7 +561,7 @@ struct RemoteAIClient: QuestionProvider {
                     return text
                 }
             }
-        case .openAIChat, .openRouter:
+        case .openAIChat, .openRouter, .localServer:
             if let choices = object["choices"] as? [[String: Any]] {
                 if choices.first?["finish_reason"] as? String == "length" { throw GenerationError.truncatedOutput }
                 if choices.first?["finish_reason"] as? String == "content_filter" { throw GenerationError.refused }
@@ -461,18 +576,59 @@ struct RemoteAIClient: QuestionProvider {
             if object["stop_reason"] as? String == "refusal" { throw GenerationError.refused }
             if let content = object["content"] as? [[String: Any]],
                let text = content.first(where: { ($0["type"] as? String) == "text" })?["text"] as? String { return text }
-        case .apple: break
+        case .apple, .mlxOnDevice: break
         }
         throw GenerationError.malformedResponse
     }
 
-    private func stripCodeFence(_ text: String) -> String {
-        var result = text.trimmingCharacters(in: .whitespacesAndNewlines)
+    static func isTransientRetryableStatus(_ statusCode: Int, data: Data) -> Bool {
+        if [502, 503, 529].contains(statusCode) { return true }
+        guard statusCode == 429 else { return false }
+        let object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+        let error = object?["error"] as? [String: Any]
+        let code = error?["code"] as? String ?? error?["type"] as? String
+        return code != "insufficient_quota" && code != "quota_exceeded"
+    }
+
+    static func retryAfterSeconds(from response: HTTPURLResponse) -> Double {
+        if let header = response.value(forHTTPHeaderField: "Retry-After"),
+           let parsed = Double(header.trimmingCharacters(in: .whitespacesAndNewlines)),
+           parsed.isFinite, parsed > 0 {
+            return min(4.0, max(0.5, parsed))
+        }
+        return 1.5
+    }
+
+    static func stripThinkingAndFence(_ text: String) -> String {
+        var result = text
+        // Local/remote reasoning models may emit <think>...</think> blocks before JSON.
+        result = result.replacingOccurrences(of: #"<think>[\s\S]*?</think>"#, with: "", options: .regularExpression)
+        // Guard against an unclosed <think> tag if valid JSON still follows.
+        if let thinkStart = result.range(of: "<think>"), let brace = result.range(of: "{", range: thinkStart.upperBound..<result.endIndex) {
+            result = String(result[brace.lowerBound...])
+        }
+        result = result.trimmingCharacters(in: .whitespacesAndNewlines)
         if result.hasPrefix("```") {
-            result = result.replacingOccurrences(of: "```json", with: "")
-            result = result.replacingOccurrences(of: "```", with: "")
+            result = result.replacingOccurrences(of: #"^```[a-zA-Z]*\s*"#, with: "", options: .regularExpression)
+            result = result.replacingOccurrences(of: #"\s*```$"#, with: "", options: .regularExpression)
+        }
+        result = result.trimmingCharacters(in: .whitespacesAndNewlines)
+        // Extract outer JSON object or array if brief conversational chatter wrapped it.
+        if !result.hasPrefix("{") && !result.hasPrefix("[") {
+            let objStart = result.firstIndex(of: "{")
+            let arrStart = result.firstIndex(of: "[")
+            if let start = [objStart, arrStart].compactMap({ $0 }).min() {
+                let closer: Character = result[start] == "{" ? "}" : "]"
+                if let end = result.lastIndex(of: closer), end >= start {
+                    result = String(result[start...end])
+                }
+            }
         }
         return result.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private func stripCodeFence(_ text: String) -> String {
+        Self.stripThinkingAndFence(text)
     }
 
     private static var stringArray: [String: Any] { ["type": "array", "items": ["type": "string"]] }
@@ -496,6 +652,17 @@ struct RemoteAIClient: QuestionProvider {
     }
     private static var semanticSchema: [String: Any] {
         object(["result": ["type": "string", "enum": ["correct", "incorrect", "undetermined"]], "feedback": ["type": "string"]])
+    }
+
+    static var scenarioOutlineSchema: [String: Any] {
+        [
+            "type": "object",
+            "additionalProperties": false,
+            "properties": [
+                "briefs": Self.stringArray
+            ],
+            "required": ["briefs"]
+        ]
     }
 
     private static var reviewSchema: [String: Any] {
@@ -543,8 +710,35 @@ struct RemoteAIClient: QuestionProvider {
     }
 }
 
+/// Shared ephemeral URLSession pool keyed by timeout bucket so concurrent and
+/// sequential generation/review requests reuse warm TLS and HTTP/2 connections
+/// without persisting cookies, caches, or following redirects.
+private enum ProviderHTTPPool {
+    private static let redirectPolicy = ProviderRedirectPolicy()
+    private static let shortSession = makeSession(timeout: 30)
+    private static let standardSession = makeSession(timeout: 45)
+    private static let longSession = makeSession(timeout: 120)
+
+    static func session(forTimeout timeout: TimeInterval) -> URLSession {
+        if timeout <= 30 { return shortSession }
+        if timeout <= 45 { return standardSession }
+        return longSession
+    }
+
+    private static func makeSession(timeout: TimeInterval) -> URLSession {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.httpCookieStorage = nil
+        configuration.urlCache = nil
+        configuration.requestCachePolicy = .reloadIgnoringLocalAndRemoteCacheData
+        configuration.httpMaximumConnectionsPerHost = 6
+        configuration.timeoutIntervalForRequest = timeout
+        configuration.timeoutIntervalForResource = timeout
+        return URLSession(configuration: configuration, delegate: redirectPolicy, delegateQueue: nil)
+    }
+}
+
 /// Provider credentials must never follow an HTTP redirect to another endpoint.
-final class ProviderRedirectPolicy: NSObject, URLSessionTaskDelegate {
+final class ProviderRedirectPolicy: NSObject, URLSessionTaskDelegate, Sendable {
     func urlSession(_ session: URLSession, task: URLSessionTask,
                     willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest,
                     completionHandler: @escaping (URLRequest?) -> Void) {

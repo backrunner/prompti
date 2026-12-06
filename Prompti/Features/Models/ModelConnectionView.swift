@@ -14,29 +14,43 @@ struct ModelConnectionView: View {
     @State private var status: String?
     @State private var connectionTask: Task<Void, Never>?
     @State private var isEnteringModel = false
+    @State private var discoveredServers: [DiscoveredLocalServer] = []
+    @State private var isScanningLocal = false
 
     private var appleStatus: AppleModelStatus { AppleModelCapability.status(for: languageCode) }
     private var hasCredential: Bool {
-        apiKey.isEmpty
+        if !provider.kind.requiresAPIKey { return true }
+        return apiKey.isEmpty
             ? dependencies.secureStore.readAPIKey(for: provider) != nil
             : !apiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
     private var recommendations: [ModelRecommendation] { ProviderPreset.models(for: provider) }
     private var needsEndpointField: Bool {
-        ProviderPreset.matching(provider) == .compatible || recommendations.isEmpty
+        ProviderPreset.matching(provider) == .compatible || ProviderPreset.matching(provider) == .localServer || recommendations.isEmpty
     }
     private var needsModelField: Bool {
-        isEnteringModel || !recommendations.contains { $0.id == provider.model }
+        isEnteringModel || (!recommendations.contains { $0.id == provider.model })
     }
     private var canConnect: Bool {
-        hasCredential && !provider.model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        if provider.kind == .mlxOnDevice {
+            return MLXModelManager.isSupportedOnThisPlatform && !provider.model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        }
+        return hasCredential && !provider.model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             && !provider.baseURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    private var availablePresets: [ProviderPreset] {
+        ProviderPreset.allCases.filter { preset in
+            if preset == .apple { return appleStatus == .available }
+            if preset == .mlxLocal { return MLXModelManager.isSupportedOnThisPlatform }
+            return true
+        }
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
             Picker("Connection", selection: presetSelection) {
-                ForEach(ProviderPreset.allCases.filter { $0 != .apple || appleStatus == .available }) { preset in
+                ForEach(availablePresets) { preset in
                     Text(LocalizedStringKey(preset.title)).tag(preset)
                 }
             }
@@ -49,11 +63,15 @@ struct ModelConnectionView: View {
                     .font(.headline)
                 Text("Exercises are generated on this device. Prompti still checks every question before showing it.")
                     .font(.footnote).foregroundStyle(Color.promptMuted)
+            } else if provider.kind == .mlxOnDevice {
+                mlxLocalControls
+            } else if provider.kind == .localServer {
+                localServerControls
             } else {
                 apiKeyControls
             }
 
-            if provider.kind != .apple {
+            if !provider.kind.isOnDevice && provider.kind != .localServer {
                 Text("Your provider processes exercise data and may charge for usage.")
                     .font(.footnote).foregroundStyle(Color.promptMuted)
             }
@@ -64,6 +82,152 @@ struct ModelConnectionView: View {
         .onDisappear { connectionTask?.cancel() }
     }
 
+    private var mlxLocalControls: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Label("Private Apple Silicon MLX", systemImage: "cpu")
+                .font(.headline)
+            if !recommendations.isEmpty { modelSelector }
+            if needsModelField {
+                TextField("Hugging Face MLX model ID", text: $provider.model)
+                    .modifier(PromptiCredentialFieldModifier())
+                    .accessibilityIdentifier("model.customID")
+            }
+
+            if dependencies.mlx.isLoading {
+                VStack(alignment: .leading, spacing: 6) {
+                    ProgressView(value: dependencies.mlx.downloadProgress)
+                        .tint(.promptAction)
+                    Text("Downloading & loading model weights locally…")
+                        .font(.caption)
+                        .foregroundStyle(Color.promptMuted)
+                }
+            }
+
+            HStack(spacing: 12) {
+                Button {
+                    loadAndVerifyMLX()
+                } label: {
+                    Label(
+                        dependencies.mlx.loadedModelID == provider.model ? "Model loaded" : "Download & load model",
+                        systemImage: dependencies.mlx.loadedModelID == provider.model ? "checkmark.circle.fill" : "arrow.down.circle"
+                    )
+                }
+                .buttonStyle(CompactGlassButtonStyle())
+                .disabled(isBusy || dependencies.mlx.isLoading || !canConnect)
+                .accessibilityIdentifier("model.connect")
+
+                if dependencies.mlx.loadedModelID != nil {
+                    Button("Unload") {
+                        Task {
+                            await dependencies.mlx.unload()
+                            isVerified = false
+                        }
+                    }
+                    .font(.footnote)
+                }
+
+                Button("Clear downloaded weights") {
+                    Task {
+                        await dependencies.mlx.clearDownloadedModels()
+                        isVerified = false
+                        status = String(localized: "Downloaded MLX model cache cleared from this device.")
+                    }
+                }
+                .font(.footnote)
+            }
+
+            if let status {
+                Text(status)
+                    .font(.footnote)
+                    .foregroundStyle(Color.promptError)
+                    .accessibilityIdentifier("model.status")
+            }
+
+            Text("Downloads quantized open-weight models on demand over the network (never bundled in the app) and runs locally on Apple Silicon with grammar-constrained JSON output. Device memory: \(MLXModelManager.deviceMemoryGB) GB.")
+                .font(.footnote)
+                .foregroundStyle(Color.promptMuted)
+        }
+    }
+
+    private var localServerControls: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Label("Private local / LAN server", systemImage: "server.rack")
+                    .font(.subheadline.weight(.semibold))
+                Spacer()
+                Button {
+                    Task { await scanLocalServers() }
+                } label: {
+                    if isScanningLocal {
+                        ProgressView().controlSize(.small)
+                    } else {
+                        Label("Scan local servers", systemImage: "antenna.radiowaves.left.and.right")
+                    }
+                }
+                .buttonStyle(CompactGlassButtonStyle())
+                .disabled(isBusy || isScanningLocal)
+                .accessibilityIdentifier("model.scanLocal")
+            }
+
+            if !discoveredServers.isEmpty {
+                VStack(alignment: .leading, spacing: 8) {
+                    ForEach(discoveredServers) { server in
+                        Menu {
+                            if server.models.isEmpty {
+                                Button("Use \(server.baseURL)") {
+                                    provider.baseURL = server.baseURL
+                                }
+                            } else {
+                                ForEach(server.models, id: \.self) { modelID in
+                                    Button(modelID) {
+                                        provider.baseURL = server.baseURL
+                                        provider.model = modelID
+                                        isEnteringModel = false
+                                    }
+                                }
+                            }
+                        } label: {
+                            HStack {
+                                Image(systemName: "checkmark.circle.fill")
+                                    .foregroundStyle(Color.promptSuccess)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(server.name).font(.subheadline.weight(.semibold))
+                                    Text(server.models.isEmpty ? server.baseURL : "\(server.models.count) models · \(server.baseURL)")
+                                        .font(.caption)
+                                        .foregroundStyle(Color.promptMuted)
+                                }
+                                Spacer()
+                                Image(systemName: "chevron.up.chevron.down").font(.caption)
+                            }
+                            .padding(12)
+                            .background(Color.promptSurfaceRaised, in: .rect(cornerRadius: PromptiRadius.compact))
+                        }
+                        .foregroundStyle(Color.promptText)
+                    }
+                }
+            }
+
+            endpointField
+            TextField("Model ID (e.g. qwen3:14b)", text: $provider.model)
+                .modifier(PromptiCredentialFieldModifier())
+                .accessibilityIdentifier("model.customID")
+            SecureField("Optional API key (leave blank for Ollama / LM Studio)", text: $apiKey)
+                .modifier(PromptiCredentialFieldModifier())
+                .accessibilityIdentifier("model.apiKey")
+
+            PromptiConnectionTestRow(isBusy: isBusy, isVerified: isVerified,
+                canTest: canConnect, error: status,
+                actionID: "model.connect", statusID: "model.status", action: connect)
+
+            Text("Connect to Ollama, LM Studio, MLX-LM Server, or a private Mac on your local network. Public endpoints still require HTTPS.")
+                .font(.footnote)
+                .foregroundStyle(Color.promptMuted)
+        }
+        .promptiNoAutocapitalization()
+        .autocorrectionDisabled()
+        .disabled(isBusy)
+    }
+
     private var presetSelection: Binding<ProviderPreset> {
         Binding(get: { ProviderPreset.matching(provider) }, set: { preset in
             guard preset != ProviderPreset.matching(provider) else { return }
@@ -71,7 +235,13 @@ struct ModelConnectionView: View {
             apiKey = ""
             status = nil
             isEnteringModel = false
-            isVerified = preset == .apple && appleStatus == .available
+            if preset == .apple {
+                isVerified = appleStatus == .available
+            } else if preset == .mlxLocal {
+                isVerified = dependencies.mlx.loadedModelID == provider.model
+            } else {
+                isVerified = false
+            }
         })
     }
 
@@ -114,7 +284,7 @@ struct ModelConnectionView: View {
 
     private var endpointField: some View {
         TextField("Base URL", text: $provider.baseURL)
-            .keyboardType(.URL).modifier(PromptiCredentialFieldModifier())
+            .promptiURLKeyboard().modifier(PromptiCredentialFieldModifier())
             .accessibilityIdentifier("model.endpoint")
     }
 
@@ -123,7 +293,7 @@ struct ModelConnectionView: View {
             if needsEndpointField { endpointField }
             SecureField(hasCredential ? "Replace API key" : "API key", text: $apiKey)
                 .modifier(PromptiCredentialFieldModifier())
-                .textContentType(.oneTimeCode)
+                .promptiOneTimeCodeContentType()
                 .focused($keyIsFocused)
                 .submitLabel(.done)
                 .onSubmit { keyIsFocused = false }
@@ -145,15 +315,60 @@ struct ModelConnectionView: View {
                     .font(.caption).foregroundStyle(Color.promptMuted)
             }
         }
-        .textInputAutocapitalization(.never).autocorrectionDisabled()
+        .promptiNoAutocapitalization().autocorrectionDisabled()
         .disabled(isBusy)
     }
 
     private func invalidate() {
         guard !isBusy else { return }
-        provider.structuredOutputSupport = provider.kind == .apple ? .supported : .unknown
-        isVerified = provider.kind == .apple && appleStatus == .available
+        provider.structuredOutputSupport = (provider.kind == .apple || provider.kind == .mlxOnDevice) ? .supported : .unknown
+        if provider.kind == .apple {
+            isVerified = appleStatus == .available
+        } else if provider.kind == .mlxOnDevice {
+            isVerified = dependencies.mlx.loadedModelID == provider.model
+        } else {
+            isVerified = false
+        }
         status = nil
+    }
+
+    private func scanLocalServers() async {
+        isScanningLocal = true
+        status = nil
+        defer { isScanningLocal = false }
+        let found = await LocalServerDiscovery.scan()
+        discoveredServers = found
+        if let first = found.first {
+            if provider.baseURL.isEmpty || provider.baseURL == ProviderKind.localServer.defaultBaseURL {
+                provider.baseURL = first.baseURL
+            }
+            if provider.model.isEmpty, let firstModel = first.models.first {
+                provider.model = firstModel
+            }
+        } else {
+            status = String(localized: "No local server found on default ports (Ollama :11434, LM Studio :1234, MLX/llama.cpp :8080). Enter a local or LAN URL manually.")
+        }
+    }
+
+    private func loadAndVerifyMLX() {
+        guard !isBusy, canConnect else { return }
+        isBusy = true
+        isVerified = false
+        status = nil
+        connectionTask = Task { @MainActor in
+            defer { isBusy = false }
+            do {
+                try await dependencies.mlx.load(modelID: provider.model)
+                try Task.checkCancellation()
+                provider.structuredOutputSupport = .supported
+                isVerified = true
+                status = nil
+            } catch is CancellationError {
+                return
+            } catch {
+                status = error.localizedDescription
+            }
+        }
     }
 
     private func connect() {

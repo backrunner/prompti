@@ -363,7 +363,7 @@ struct OnboardingView: View {
 
     @ViewBuilder
     private var controls: some View {
-        if #available(iOS 26.0, *) {
+        if #available(iOS 26.0, macOS 26.0, *) {
             GlassEffectContainer(spacing: 12) {
                 controlButtons
             }

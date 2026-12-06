@@ -50,6 +50,13 @@ struct PracticeSessionView: View {
 
     private var current: QuestionRecord { records[index] }
     private var question: GeneratedQuestion { current.question }
+    private var currentCountry: String? {
+        dependencies.catalog.destinations.first(where: { $0.id == current.destinationID })?.country
+    }
+    private var currentExplanationLanguageCode: String {
+        let raw = current.explanationLanguageCode.trimmingCharacters(in: .whitespacesAndNewlines)
+        return raw.isEmpty ? dependencies.settings.explanationLanguage.rawValue : raw
+    }
 
     var body: some View {
         ZStack {
@@ -67,7 +74,7 @@ struct PracticeSessionView: View {
         }
         .navigationBarBackButtonHidden(true)
         .toolbar { sessionToolbar }
-        .toolbar(.hidden, for: .tabBar)
+        .promptiHideTabBar()
         .safeAreaInset(edge: .bottom) {
             if completed {
                 VStack(spacing: PromptiSpacing.related) {
@@ -102,30 +109,41 @@ struct PracticeSessionView: View {
         }
         .onChange(of: index) { _, _ in
             speech.reset()
+            dependencies.tts.stop()
             speechEvaluation = nil
+            autoSpeakCurrentPromptIfEnabled()
         }
         .task {
             providerSnapshot = session.configuration ?? dependencies.settings.provider
             session.fillIfNeeded(using: dependencies.generation, context: modelContext)
+            autoSpeakCurrentPromptIfEnabled()
         }
         .onDisappear {
             speech.reset()
+            dependencies.tts.stop()
             cancelEvaluation()
             session.cancelFill()
         }
         .onChange(of: scenePhase) { _, phase in
             if phase != .active {
                 speech.reset()
+                dependencies.tts.stop()
                 cancelEvaluation()
                 if phase == .background { session.cancelFill() }
             }
         }
-        .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.interruptionNotification)) { _ in speech.reset() }
+        #if os(iOS)
+        .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.interruptionNotification)) { _ in
+            speech.reset()
+            dependencies.tts.stop()
+        }
         .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.routeChangeNotification)) { notification in
             if notification.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt == AVAudioSession.RouteChangeReason.oldDeviceUnavailable.rawValue {
                 speech.reset()
+                dependencies.tts.stop()
             }
         }
+        #endif
         .sensoryFeedback(.success, trigger: correctFeedback)
         .sensoryFeedback(.warning, trigger: incorrectFeedback)
         .sensoryFeedback(.success, trigger: completed)
@@ -134,7 +152,7 @@ struct PracticeSessionView: View {
     @ToolbarContentBuilder
     private var sessionToolbar: some ToolbarContent {
         if !completed, !records.isEmpty {
-            ToolbarItem(placement: .topBarLeading) {
+            ToolbarItem(placement: .promptiLeading) {
                 Button("End practice", systemImage: "xmark") {
                     showExitConfirmation = true
                 }
@@ -153,7 +171,7 @@ struct PracticeSessionView: View {
                 }
             }
 
-            ToolbarItem(placement: .topBarTrailing) {
+            ToolbarItem(placement: .promptiTrailing) {
                 Menu("Question options", systemImage: "ellipsis") {
                     Button("Skip question", systemImage: "forward.fill", action: skip)
                         .disabled(result != nil || isEvaluating || index >= records.count)
@@ -313,6 +331,9 @@ struct PracticeSessionView: View {
                     .font(.caption.bold())
                     .foregroundStyle(Color.promptAccent)
                 Spacer(minLength: 8)
+                if question.kind == .multipleChoice {
+                    promptListenButton
+                }
                 if let result {
                     resultBadge(result)
                         .transition(.opacity.combined(with: .scale(scale: 0.9, anchor: .trailing)))
@@ -548,9 +569,26 @@ struct PracticeSessionView: View {
         }
     }
 
+    private var promptListenButton: some View {
+        let playbackID = "prompt.\(current.id.uuidString)"
+        let active = dependencies.tts.activeID == playbackID && (dependencies.tts.isSpeaking || dependencies.tts.isLoading)
+        return Button {
+            speakText(id: playbackID, text: question.prompt, languageCode: current.languageCode, country: currentCountry)
+        } label: {
+            Label(active ? "Stop audio" : "Listen", systemImage: active ? "stop.fill" : "speaker.wave.2.fill")
+        }
+        .labelStyle(.iconOnly)
+        .buttonStyle(GlassIconButtonStyle())
+        .disabled(speech.isRecording || speech.isTranscribing)
+        .accessibilityIdentifier("session.hearPrompt")
+    }
+
     private var hearPromptButton: some View {
-        Button("Hear prompt", systemImage: "speaker.wave.2.fill") {
-            speech.speak(question.prompt, languageCode: current.languageCode, rate: dependencies.settings.speechRate)
+        let playbackID = "spoken.prompt.\(current.id.uuidString)"
+        let active = dependencies.tts.activeID == playbackID && (dependencies.tts.isSpeaking || dependencies.tts.isLoading)
+        return Button(active ? "Stop audio" : "Hear prompt", systemImage: active ? "stop.fill" : "speaker.wave.2.fill") {
+            // Spoken prompts are instructions written in the explanation language.
+            speakText(id: playbackID, text: question.prompt, languageCode: currentExplanationLanguageCode, country: nil)
         }
         .buttonStyle(CompactGlassButtonStyle())
         .disabled(speech.isRecording || speech.isTranscribing)
@@ -559,6 +597,7 @@ struct PracticeSessionView: View {
 
     private var recordButton: some View {
         Button {
+            dependencies.tts.stop()
             transcriptEdited = false
             Task { await speech.toggleRecording(languageCode: current.languageCode) }
         } label: {
@@ -576,6 +615,39 @@ struct PracticeSessionView: View {
         .buttonStyle(RecordingActionButtonStyle(isRecording: speech.isRecording))
         .disabled(result != nil || isEvaluating || speech.permissionState == .requesting || speech.isTranscribing)
         .frame(minHeight: 44)
+    }
+
+    private func speakText(id: String, text: String, languageCode: String, country: String?) {
+        guard !speech.isRecording, !speech.isTranscribing else { return }
+        let config = dependencies.settings.tts
+        let apiKey = config.mode == .openAICompatible ? dependencies.secureStore.readTTSKey(for: config) : nil
+        dependencies.tts.toggleSpeak(
+            id: id,
+            text: text,
+            languageCode: languageCode,
+            country: country,
+            rate: dependencies.settings.speechRate,
+            configuration: config,
+            apiKey: apiKey
+        )
+    }
+
+    private func autoSpeakCurrentPromptIfEnabled() {
+        guard dependencies.settings.tts.autoSpeakPrompt,
+              !completed, index < records.count, result == nil,
+              question.kind == .multipleChoice else { return }
+        let playbackID = "prompt.\(current.id.uuidString)"
+        let config = dependencies.settings.tts
+        let apiKey = config.mode == .openAICompatible ? dependencies.secureStore.readTTSKey(for: config) : nil
+        dependencies.tts.speak(
+            id: playbackID,
+            text: question.prompt,
+            languageCode: current.languageCode,
+            country: currentCountry,
+            rate: dependencies.settings.speechRate,
+            configuration: config,
+            apiKey: apiKey
+        )
     }
 
     @ViewBuilder
@@ -623,9 +695,11 @@ struct PracticeSessionView: View {
                     .foregroundStyle(Color.promptMuted)
                 Text("Sample: \(question.sampleAnswer ?? question.correctAnswer)")
                     .font(.body.bold())
-                Button("Hear sample answer", systemImage: "speaker.wave.2.fill") {
-                    speech.speak(question.sampleAnswer ?? question.correctAnswer, languageCode: current.languageCode,
-                                 rate: dependencies.settings.speechRate)
+                let sampleID = "sample.\(current.id.uuidString)"
+                let sampleActive = dependencies.tts.activeID == sampleID && (dependencies.tts.isSpeaking || dependencies.tts.isLoading)
+                Button(sampleActive ? "Stop audio" : "Hear sample answer", systemImage: sampleActive ? "stop.fill" : "speaker.wave.2.fill") {
+                    speakText(id: sampleID, text: question.sampleAnswer ?? question.correctAnswer,
+                              languageCode: current.languageCode, country: currentCountry)
                 }
                 .buttonStyle(CompactGlassButtonStyle())
                 .accessibilityIdentifier("session.hearSample")
@@ -637,6 +711,14 @@ struct PracticeSessionView: View {
                 Text(question.explanation)
                     .font(.subheadline)
                     .foregroundStyle(Color.promptMuted)
+                let answerID = "answer.\(current.id.uuidString)"
+                let answerActive = dependencies.tts.activeID == answerID && (dependencies.tts.isSpeaking || dependencies.tts.isLoading)
+                Button(answerActive ? "Stop audio" : "Hear answer", systemImage: answerActive ? "stop.fill" : "speaker.wave.2.fill") {
+                    speakText(id: answerID, text: question.correctAnswer,
+                              languageCode: current.languageCode, country: currentCountry)
+                }
+                .buttonStyle(CompactGlassButtonStyle())
+                .accessibilityIdentifier("session.hearAnswer")
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -681,7 +763,11 @@ struct PracticeSessionView: View {
                 }
             }
         }
-        .task { await celebratePerfectSet() }
+        .task {
+            await celebratePerfectSet()
+            // Silently replenish ready inventory while the user reviews their summary.
+            _ = await dependencies.backgroundInventory.topUpIfNeeded(dependencies: dependencies, context: modelContext)
+        }
         .onChange(of: reduceMotion) { _, reduced in
             if reduced { showCelebration = false }
         }
@@ -860,8 +946,13 @@ struct PracticeSessionView: View {
     }
 
     private func openSystemSettings() {
+        #if os(iOS)
         guard let url = URL(string: UIApplication.openSettingsURLString) else { return }
         openURL(url)
+        #elseif os(macOS)
+        guard let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone") else { return }
+        openURL(url)
+        #endif
     }
 
     private func feedbackTitle(_ result: AttemptResult) -> String {

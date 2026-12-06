@@ -20,6 +20,10 @@ struct SettingsView: View {
     @State private var generationMode = GenerationMode.efficient
     @State private var questionCount = 5
     @State private var speechRate: Float = 0.44
+    @State private var ttsConfiguration = TTSConfiguration()
+    @State private var ttsAPIKey = ""
+    @State private var hasSavedTTSKey = false
+    @State private var removeTTSKey = false
     @State private var showImportConfirmation = false
     @State private var showClearInventory = false
     @State private var isPreGenerationEnabled = false
@@ -79,14 +83,22 @@ struct SettingsView: View {
                 Text(LocalizedStringKey(generationMode.detail))
                     .font(.footnote)
                     .foregroundStyle(Color.promptMuted)
-                Picker("Speech playback", selection: $speechRate) {
-                    Text("Slow").tag(Float(0.34))
-                    Text("Normal").tag(Float(0.44))
-                    Text("Fast").tag(Float(0.52))
-                }
                 Stepper(value: $questionCount, in: 3...20) {
                     LabeledContent("Questions", value: "\(questionCount)")
                 }
+            }
+
+            if didLoad {
+                let currentDest = dependencies.settings.selectedDestination(in: dependencies.catalog)
+                TTSConnectionSection(
+                    configuration: $ttsConfiguration,
+                    speechRate: $speechRate,
+                    apiKey: $ttsAPIKey,
+                    removeSavedKey: $removeTTSKey,
+                    hasSavedKey: hasSavedTTSKey,
+                    languageCode: dependencies.settings.languageCode,
+                    country: currentDest.country
+                )
             }
 
             Section("Question inventory") {
@@ -101,10 +113,10 @@ struct SettingsView: View {
                     .font(.footnote)
                     .foregroundStyle(Color.promptMuted)
                 if isPreGenerationEnabled {
-                    Stepper("Inventory target: \(inventoryTarget)", value: $inventoryTarget, in: 3...20)
-                    Stepper("Daily preparation limit: \(dailyPreparationLimit)", value: $dailyPreparationLimit, in: 3...50)
+                    Stepper("Inventory target: \(inventoryTarget)", value: $inventoryTarget, in: 3...100)
+                    Stepper("Daily preparation limit: \(dailyPreparationLimit)", value: $dailyPreparationLimit, in: 3...100)
                     Toggle("Prepare only on Wi-Fi", isOn: $preparationWiFiOnly)
-                    Text("Preparation pauses in Low Power Mode, on low battery or a constrained connection. The daily limit resets at midnight UTC; failed or cancelled requests also use the limit.")
+                    Text("Preparation runs in the foreground and during eligible background windows, pausing in Low Power Mode, on low battery, or on a constrained connection. Local/on-device models do not consume cloud API quotas.")
                         .font(.footnote).foregroundStyle(Color.promptMuted)
                 }
             }
@@ -201,7 +213,7 @@ struct SettingsView: View {
             .listRowBackground(Color.promptSurface)
         }
         .navigationTitle("Settings")
-        .navigationBarTitleDisplayMode(.inline)
+        .promptiInlineNavigationTitle()
         .toolbar {
             ToolbarItem(placement: .cancellationAction) {
                 Button("Cancel") { dismiss() }.disabled(isBusy).accessibilityIdentifier("settings.cancel")
@@ -236,6 +248,7 @@ struct SettingsView: View {
             || generationMode != dependencies.settings.generationMode
             || questionCount != dependencies.settings.questionCount
             || speechRate != dependencies.settings.speechRate
+            || ttsConfiguration != dependencies.settings.tts || !ttsAPIKey.isEmpty || removeTTSKey
             || isPreGenerationEnabled != dependencies.settings.isPreGenerationEnabled
             || inventoryTarget != dependencies.settings.inventoryTarget
             || dailyPreparationLimit != dependencies.settings.dailyPreparationLimit
@@ -258,12 +271,18 @@ struct SettingsView: View {
         generationMode = dependencies.settings.generationMode
         questionCount = dependencies.settings.questionCount
         speechRate = dependencies.settings.speechRate
+        ttsConfiguration = dependencies.settings.tts
+        hasSavedTTSKey = dependencies.secureStore.readTTSKey(for: ttsConfiguration) != nil
+        removeTTSKey = false
+        ttsAPIKey = ""
         isPreGenerationEnabled = dependencies.settings.isPreGenerationEnabled
         inventoryTarget = dependencies.settings.inventoryTarget
         dailyPreparationLimit = dependencies.settings.dailyPreparationLimit
         preparationWiFiOnly = dependencies.settings.preparationWiFiOnly
         didLoad = true
-        testSucceeded = provider.kind == .apple || (provider.structuredOutputSupport != .unknown && dependencies.secureStore.readAPIKey(for: provider) != nil)
+        testSucceeded = provider.kind == .apple
+            || (provider.kind == .mlxOnDevice && dependencies.mlx.loadedModelID == provider.model)
+            || (provider.structuredOutputSupport != .unknown && (!provider.kind.requiresAPIKey || dependencies.secureStore.readAPIKey(for: provider) != nil))
     }
 
     private func saveAndDismiss() {
@@ -277,6 +296,11 @@ struct SettingsView: View {
             if !apiKey.isEmpty {
                 try dependencies.secureStore.saveAPIKey(apiKey, for: provider)
             }
+            if !ttsAPIKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                try dependencies.secureStore.saveTTSKey(ttsAPIKey.trimmingCharacters(in: .whitespacesAndNewlines), for: ttsConfiguration)
+            } else if removeTTSKey {
+                dependencies.secureStore.deleteTTSKey(for: ttsConfiguration)
+            }
             dependencies.settings.questionReviewMode = questionReviewMode
             dependencies.settings.provider = provider
             dependencies.settings.explanationLanguage = explanationLanguage
@@ -284,6 +308,7 @@ struct SettingsView: View {
             dependencies.settings.generationMode = generationMode
             dependencies.settings.questionCount = questionCount
             dependencies.settings.speechRate = speechRate
+            dependencies.settings.tts = ttsConfiguration
             dependencies.settings.isPreGenerationEnabled = isPreGenerationEnabled
             dependencies.settings.inventoryTarget = inventoryTarget
             dependencies.settings.dailyPreparationLimit = dailyPreparationLimit

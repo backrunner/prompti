@@ -281,3 +281,24 @@ Adapter 不把所有非 2xx 都映射成“网络错误”。UI 根据错误提�
 - Jev 的认证、权限/额度、限流、连接、超时、协议错误立即终止本轮任务并取消其他进行中链；不静默换审核服务、不自动追加请求。已收到 approved 事件的题目保留，用户可修改配置或显式重试。每次 Jev 请求限时 30 秒，仍受整个任务截止约束；凭据请求拒绝重定向，响应上限 2 MB。
 - 审核与连接测试都进入既有本机用量账本，保留真实 usage 与失败/取消状态；缺失 usage 仍为未知。TypeSafe 可能收费，连接测试只在用户点击后发出。场景过滤和口语评分继续走既有流程。
 - 协议、验证记录及官方来源见 [TypeSafe 审核接入](../Documentation/TypeSafe-Review-2026-09-22.md)。离线测试不证明真实账号、延迟、安全召回或语言质量。
+
+## 2026-12-05：生成提速、提质、防重复与 macOS 本地私有算力
+
+- **连接复用与审核瘦身**：`RemoteAIClient` 与 `TypeSafeReviewClient` 改用按超时分桶的 `ProviderHTTPPool` 共享 `URLSession(.ephemeral)` 连接池（禁用 Cookie/缓存、保留防重定向代理），消除单次请求的冷 TLS/TCP 握手开销；`PromptBuilder.qualityReviewPrompt` 改为精简 `ReviewContext`，减少审核输入 token。
+- **正交微场景调度与长期防重复**：新增 `DiversityPlanner` 为 9 个内置场景维护「子场所 × 沟通目标 × 交互角度」正交维度池，在并发槽位启动前分配互斥组合并按 `GenerationMetadata.diversityKey` 追踪历史覆盖度（不再只依赖最近 30 条裸题干）。生成提示词 `promptVersion` 升至 `8`，按所选题型附带精简高质量正反例，并将可信微场景分配与安全脱敏的重试修复指引置于指令区（用户输入场景仍严格隔离在不可信数据区）。
+- **语义与短句去重升级**：`QuestionDuplicateIndex` 移除 `prompt.count >= 24` 盲区，结合字符 2/3-gram、分词词集合与设备端 `NaturalLanguage.NLEmbedding` 句向量余弦相似度拦截短句 CJK/外语近似重复与同义改写，同时保留数字差异任务（如 12 号站台与 13 号站台），历史窗口扩大至 500 条。
+- **本地硬门禁与定向重试**：`ContentSafety.sanitize` 先做空白与完形格式确定性归一化；`ContentSafety.diagnose` 在付费审核前统一拦截语种/书写体系不匹配、讲解语言不匹配、选择题上下文泄密、选项标点近似重复、长度悬殊泄露及全模式难度字词数超标。审核或校验失败时将安全脱敏的失败维度反馈给该槽位的下一次重试；`safe == false` 时严禁回传审核原文。
+- **局部库存秒开与批量吞吐**：`PracticeFlow.startSessionWithFill` 支持只要命中 ≥1 道已备题目（含 Mac 端同步题库）即可零等待进入练习并后台仅补齐缺口；`QuestionGenerationService.generate` 支持可选 `batchSize`（默认 `1` 保障交互首题最低延迟，Mac 题库工坊可选 `3–4` 题/批合并生成与批量审核，大幅减少往返次数）。用户近期高频 `ReportReason` 汇总为非敏感质量提醒注入后续请求。
+- **macOS 私有化本地算力**：新增显式隔离的 `.localServer`（自动扫描 Ollama `:11434`、LM Studio `:1234`、MLX-LM/llama.cpp `:8080` 并拉取模型列表，允许显式本地/局域网 HTTP 与无 Key 连接，自动剥离 `<think>` 块；公网 Provider 仍严格保持 HTTPS 与禁止私网地址）与 `.mlxOnDevice`（Apple Silicon 原生集成 `mlx-swift-lm` 3.33.0 + `MLXGuidedGeneration` XGrammar 语法约束 JSON 输出，权重全部按需网络下载，不打包进 App）。
+- **容错解析、混合快车道与 iOS 轻量 MLX（2026-12-06 增强）**：
+  - 新增 `ResilientResponseDecoder`：在不放松任何安全、游客身份、目标语言与事实白名单校验的前提下，兼容远端/本地模型常见非预期输出（单题对象或裸数组包装、字段与题型别名、选项对象数组、字母/序号答案映射、异常下划线完形与顶层选项合成 `ClozeContent`、口语缺失 `sampleAnswer`/`rubric` 的安全补全、`<think>` 与尾逗号剥离、字符串布尔值与无连字符 UUID 审核恢复）。
+  - 远端非探测请求增加有界临时退避（针对非额度耗尽的 429 与 502/503/529 至多短退避重试一次），并为非强制思考模型设置差异化采样温度（生成 `0.7`、审核与评估 `0.1`）。
+  - 新增 `BatchStrategy.hybridFirstFast(batchSize: 3)`：iOS/macOS 交互式远端补题 ≥4 题时，槽位 0 走单题快车道抢先开练，其余并发通道按 3 题/批合并生成与批量审核，并在批内为每题注入独立 `batchSeeds` 微场景蓝图，单组远端往返次数下降约 60%。
+  - **iOS 轻量按需 MLX**：iOS 目标同样链接 `mlx-swift-lm`，启用 `com.apple.developer.kernel.increased-memory-limit`，提供 1B–4B 4-bit 轻量模型清单（约 0.7–2.5 GB，按需从 Hugging Face 下载并支持设置页一键清理缓存），限制 iOS GPU 缓存为 20 MB，进入后台或收到内存警告时自动卸载权重；iOS 模拟器明确返回不可运行提示而不崩溃。
+  - **跨端主动提前备题**：新增 `BackgroundInventoryManager`——iOS 注册 `BGProcessingTask`（`com.alkinum.prompti.inventory-prepare`）并在首页及练习完成页自动补库（库存上限提升至 100 题）；macOS 题库工坊支持单次 5–100 题自动分波生成并监听 iCloud 行程变更自动为 iPhone 提前备题，免费本地/端侧模型不受云端日额度限制。
+- **反重复与多样性深化（promptVersion = 9）**：
+  - **两阶段大纲先行（Outline-First）**：`QuestionProvider.planScenarioBriefs`（远端 `RemoteAIClient` 与 `MLXQuestionProvider` 实现，Apple 端保持零额外调用）在成组生成（`count ≥ 4` 或自定义场景 `count ≥ 2`）时用单次轻量调用（`prompti_scenario_outline`，12–15s 严格超时，失败静默降级）在共享上下文内一次性产出互不重叠的一句话剧情卡片；交互式 `.hybridFirstFast` 模式下槽位 0 立即发射、大纲作为同组并发任务运行，确保首题零额外等待。
+  - **正交语言结构与变数锚点**：`SlotScenarioPlan` 新增 `interactionPattern`（对话交互模式）、分场景 `twist`（具体旅行变数）与 `openingStyle`（句式与开头轮换）；`DiversityPlanner.selectFeaturedFacts` 按历史引用次数最少优先为每个槽位抽取 2–3 条 `featuredFacts` 焦点事实打破首因偏差（同时保留完整 `approvedFacts` 供 `sourceFactIDs` 白名单校验）。
+  - **去示例锚定与高频词熔断**：`PromptBuilder` 移除具体硬编码对话例句，改为领域中立的结构校验规则；`contextJSON.avoidRepeating` 收缩为最近 12 条题干以缓解“粉色大象效应”，改由 `DiversityPlanner.overusedConstraints` 提取近期高频开头（≥2 次）与高频主题词（≥3 次）作为极短硬性约束注入。
+  - **句式骨架去重与同组开头配额**：`QuestionDuplicateIndex.checkAndInsert` 新增英文多词前缀框架与 CJK/日文首尾框架比对拦截“换名词不换句型”的模板克隆，并在生成期对非数字题干限制同一开头每组最多 2 次，命中即生成定向 `DuplicateRejectionReason.retryGuidance` 注入重试。
+  - **差异化采样、重试升温与 MLX 非贪心采样**：生成默认温度提升至 `0.85` 并在重试时阶梯升温（`0.85 → 0.95 → 1.0`），审核与口语评估保持 `0.1` 确定性；本地服务/DeepSeek 非思考/旧版 OpenAI Chat 增加 `presence_penalty: 0.45`（OpenRouter 保持不发 `presence_penalty` 以免 `require_parameters: true` 缩小低延迟路由池）；`MLXQuestionProvider` 将非零 `temperature` / `topP` / `repetitionPenalty` / `presencePenalty` 传入 `GuidedGenerationLoop.run` 的 `logitProcessor` 与 `logitSampler`，修复此前默认贪心解码导致相似 Prompt 高度重复的问题。

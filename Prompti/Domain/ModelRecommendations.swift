@@ -68,17 +68,39 @@ enum ModelRecommendations {
     ]
     static let deepSeek: [ModelRecommendation] = [.init(id: "deepseek-flash", name: "DeepSeek V4.1 Flash")]
     static let anthropic: [ModelRecommendation] = [.init(id: "claude-haiku-4-5-20251001", name: "Claude Haiku 4.5")]
+    static let mlxIOS: [ModelRecommendation] = [
+        .init(id: "mlx-community/Qwen3-1.7B-4bit", name: "Qwen3 1.7B (4-bit · ~1.1 GB · 6 GB+ RAM)"),
+        .init(id: "mlx-community/gemma-3-1b-it-qat-4bit", name: "Gemma 3 1B (4-bit · ~0.7 GB · Ultra-light)"),
+        .init(id: "mlx-community/gemma-4-e2b-it-4bit", name: "Gemma 4 E2B (4-bit · ~1.6 GB · 6 GB+ RAM)"),
+        .init(id: "mlx-community/Qwen3-4B-4bit", name: "Qwen3 4B (4-bit · ~2.5 GB · 8 GB+ Pro/iPad)")
+    ]
+    static let mlxMac: [ModelRecommendation] = [
+        .init(id: "mlx-community/Qwen3-8B-4bit", name: "Qwen3 8B (4-bit · 16 GB+ RAM)"),
+        .init(id: "mlx-community/Qwen3-4B-4bit", name: "Qwen3 4B (4-bit · Fast · 8 GB+ RAM)"),
+        .init(id: "mlx-community/gemma-4-e4b-it-4bit", name: "Gemma 4 E4B (4-bit · 16 GB+ RAM)"),
+        .init(id: "mlx-community/Qwen3-30B-A3B-4bit", name: "Qwen3 30B-A3B MoE (4-bit · 24 GB+ RAM)"),
+        .init(id: "mlx-community/Qwen3.8-27B-4bit", name: "Qwen3.8 27B (4-bit · 32 GB+ RAM)")
+    ]
+    static var mlx: [ModelRecommendation] {
+        #if os(iOS)
+        mlxIOS
+        #else
+        mlxMac
+        #endif
+    }
 }
 
 /// Setup shortcuts use the existing protocol adapters and credential scopes.
 /// They are inferred from a saved configuration, never persisted as a new format.
 enum ProviderPreset: String, CaseIterable, Identifiable {
-    case apple, openRouter, openAI, gemini, deepSeek, anthropic, compatible
+    case apple, mlxLocal, localServer, openRouter, openAI, gemini, deepSeek, anthropic, compatible
 
     var id: String { rawValue }
     var title: String {
         switch self {
         case .apple: "Apple On-Device"
+        case .mlxLocal: "MLX On-Device"
+        case .localServer: "Local Server (Ollama / LM Studio)"
         case .openRouter: "OpenRouter"
         case .openAI: "OpenAI"
         case .gemini: "Google Gemini"
@@ -91,6 +113,8 @@ enum ProviderPreset: String, CaseIterable, Identifiable {
     var kind: ProviderKind {
         switch self {
         case .apple: .apple
+        case .mlxLocal: .mlxOnDevice
+        case .localServer: .localServer
         case .openRouter: .openRouter
         case .openAI: .openAIResponses
         case .anthropic: .anthropic
@@ -109,6 +133,8 @@ enum ProviderPreset: String, CaseIterable, Identifiable {
     var models: [ModelRecommendation] {
         switch self {
         case .apple: []
+        case .mlxLocal: ModelRecommendations.mlx
+        case .localServer: []
         case .openRouter: ModelRecommendations.openRouter.models
         case .openAI: ModelRecommendations.openAI
         case .gemini: ModelRecommendations.gemini
@@ -122,13 +148,18 @@ enum ProviderPreset: String, CaseIterable, Identifiable {
         if self == .compatible {
             return ProviderConfiguration(kind: kind, baseURL: "", model: "")
         }
+        if self == .localServer {
+            return ProviderConfiguration(kind: .localServer, baseURL: ProviderKind.localServer.defaultBaseURL, model: "", structuredOutputSupport: .unknown)
+        }
         return ProviderConfiguration(kind: kind, baseURL: baseURL, model: models.first?.id ?? kind.defaultModel,
-            structuredOutputSupport: self == .apple ? .supported : .unknown)
+            structuredOutputSupport: (self == .apple || self == .mlxLocal) ? .supported : .unknown)
     }
 
     static func matching(_ configuration: ProviderConfiguration) -> Self {
         switch configuration.kind {
         case .apple: return .apple
+        case .mlxOnDevice: return .mlxLocal
+        case .localServer: return .localServer
         case .openRouter: return .openRouter
         case .openAIResponses: return .openAI
         case .anthropic: return .anthropic
@@ -142,6 +173,12 @@ enum ProviderPreset: String, CaseIterable, Identifiable {
     }
 
     static func models(for configuration: ProviderConfiguration) -> [ModelRecommendation] {
+        if configuration.kind == .mlxOnDevice {
+            return ModelRecommendations.mlx
+        }
+        if configuration.kind == .localServer {
+            return []
+        }
         let endpoint = configuration.baseURL.trimmingCharacters(in: CharacterSet(charactersIn: "/ "))
         if configuration.kind == .openAIResponses,
            !["https://api.openai.com", "https://api.openai.com/v1", "https://api.openai.com/v1/responses"].contains(endpoint) {

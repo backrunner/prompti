@@ -76,3 +76,9 @@ CloudKit 是最终一致，不假设另一设备的数据已经出现。
 ## 2026-09-22：TypeSafe 审核配置
 
 审核模式保存在本机 AppSettings，默认使用生成模型；未知值恢复默认。TypeSafe Key 继续放入现有 `SecureStore` 的 `com.prompti.app.byok` service，account 来自独立 `systemone|https://api.typesafe.ai/v1/systemone` scope 的 SHA-256；不会覆盖任何生成 Provider 的 Key，不进入 UserDefaults、用量或题目元数据，使用 `AfterFirstUnlockThisDeviceOnly` 且不做 iCloud Key 同步。输入/替换/删除在设置 Done 时应用，取消保留原凭据。练习的非敏感审核来源快照随既有题目 payload 保存与同步。
+
+## 2026-12-05：macOS 共享同步、学习偏好同步与 TTS 密钥/缓存隔离
+
+- `Prompti`（iOS）与 `PromptiMac`（macOS）共享统一 Bundle ID（`com.alkinum.prompti`）、CloudKit 容器（`iCloud.com.alkinum.prompti`）与 `ubiquity-kvstore-identifier`，在 macOS 题库工坊生成的题目落库后自动通过 CloudKit 私有数据库同步至 iPhone/iPad。
+- 新增 `CloudSettingsSync` 通过 `NSUbiquitousKeyValueStore` 同步**非敏感旅行与学习偏好**（当前目的地/自定义目的地、学习语言、讲解语言、难度、默认题量、生成模式、目标库存、朗读语速与自动朗读开关），按 `updatedAt` 最后写入生效；API Key、模型地址和本地服务配置严格留在设备本机，永不写入同步载荷。
+- 新增 TTS 远端密钥隔离域（`tts|scheme://host:port/path`），与生成模型、TypeSafe 审核密钥相互独立且仅限本机 Keychain（`AfterFirstUnlockThisDeviceOnly`）。神经 TTS 音频缓存（`TTSAudioCache`）存于本机 `Caches/PromptiTTSCache`（上限 50 MB LRU），不纳入 iCloud 同步与备份。

@@ -137,6 +137,11 @@ struct GeneratedQuestion: Codable, Hashable, Identifiable, Sendable {
     }
 }
 
+struct FeaturedFact: Hashable, Sendable {
+    var id: String
+    var text: String
+}
+
 struct TrainingRequest: Sendable {
     var destination: Destination
     var language: TrainingLanguage
@@ -152,8 +157,24 @@ struct TrainingRequest: Sendable {
     /// Already prepared questions in the set (or available inventory) being filled.
     /// Kept separate from deduplication history and never sent to the provider.
     var preparedSceneCounts: [String: Int] = [:]
-    /// Advisory goals for this batch, carried only in the untrusted JSON context.
+    /// Advisory goals for this batch, carried in the context.
     var diversityHint: String? = nil
+    /// Trusted micro-scenario seed assigned by `DiversityPlanner` (never user input).
+    var slotSeed: SlotScenarioPlan? = nil
+    /// Multiple distinct micro-scenario seeds when generating a multi-question batch.
+    var batchSeeds: [SlotScenarioPlan] = []
+    /// Least-cited destination/culture facts spotlighted for this slot to break primacy bias.
+    var featuredFacts: [FeaturedFact] = []
+    /// Overused opening phrases extracted from recent history that this slot must not start with.
+    var avoidOpenings: [String] = []
+    /// Overused topic words/nouns extracted from recent history to steer away from clichés.
+    var avoidKeywords: [String] = []
+    /// Optional generation sampling temperature override (e.g. escalated on duplicate retries).
+    var samplingTemperature: Double? = nil
+    /// Safe category-level feedback from a failed prior attempt for this slot.
+    var retryGuidance: String? = nil
+    /// Non-sensitive reminders derived from recent user report categories.
+    var reportFocusHints: [String] = []
 }
 
 enum SceneGenerationPlan {

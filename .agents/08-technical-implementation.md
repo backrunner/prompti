@@ -143,3 +143,12 @@ func appleModelStatus(for locale: Locale) -> AppleModelStatus {
 ## 2026-09-07：能力补齐
 
 已加入账户独立文件、同文件 CloudKit 回退恢复、旧库显式幂等导入、同步事件状态及真实 V1 磁盘迁移测试。真实 CloudKit mirroring 账户切换生命周期仍须双设备验收。 最新实现范围、测试结果和真实环境边界见 [能力补齐记录](12-capabilities-2026-09-07.md)。
+
+## 2026-12-05：原生 macOS 目标与分层 TTS
+
+- **macOS 原生工程与双端按需 MLX**：`project.yml` 新增 `PromptiMac`（macOS 15+，Apple Foundation Models 隔离于 `macOS 26.0+`）与 `PromptiMacTests` 目标；共享核心领域与 SwiftUI 页面（通过 `PlatformModifiers`、AppKit/UIKit 自适应主题与 IOKit 电源检测解耦），macOS 端采用 `NavigationSplitView` 侧边栏、原生 `Settings` 窗口并新增「题库工坊（`QuestionStudioView`，支持 5–100 题多波次生成与 iCloud 自动同步）」。iOS 与 macOS 均链接 `mlx-swift-lm` 3.33.0（`MLXLLM`、`MLXLMCommon`、`MLXHuggingFace`、`MLXGuidedGeneration`），模型权重均按需网络下载不打进包体；iOS 端配置 `increased-memory-limit`、20 MB GPU 缓存上限与后台/内存警告自动释放，并接入 `BGProcessingTask`（`com.alkinum.prompti.inventory-prepare`）实现主动后台备题。
+- **分层 TTS (`TTSService`)**：
+  - 修复口语题 `Hear prompt` 误用目标语言朗读讲解语言指令的 Bug。
+  - 扩展朗读能力至全部题型（选择题题干支持手动与可选自动朗读、答后参考答案/完形完整句朗读、口语样例朗读）及复习列表。
+  - `TTSLocaleResolver` 按目的地国家匹配区域 BCP-47 口音（如 `en-GB`、`es-MX`、`de-AT`），按 `.premium > .enhanced > .default` 自动优选系统已安装最高质量音色，支持设置页选声试听。
+  - 支持可选 OpenAI 兼容 `/v1/audio/speech`（兼容云端神经 TTS 与本地私有 TTS 服务如 Kokoro-FastAPI / Speaches），本机 50 MB LRU 音频缓存，离线或异常自动无感降级到系统 TTS；iOS 播放时正确配置 `.playback` 会话并跟踪实时播放态与中断停止。

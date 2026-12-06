@@ -1,14 +1,14 @@
 import Foundation
 import FoundationModels
 
-@available(iOS 26.0, *)
+@available(iOS 26.0, macOS 26.0, *)
 @Generable(description: "A batch of safe, practical tourist language exercises")
 private struct AppleQuestionBatch {
     @Guide(description: "The requested exercises")
     var questions: [AppleQuestion]
 }
 
-@available(iOS 26.0, *)
+@available(iOS 26.0, macOS 26.0, *)
 @Generable(description: "One tourist language exercise")
 private struct AppleQuestion {
     @Guide(description: "One of: cloze, multipleChoice, spoken")
@@ -25,7 +25,7 @@ private struct AppleQuestion {
     var sourceFactIDs: [String]
 }
 
-@available(iOS 26.0, *)
+@available(iOS 26.0, macOS 26.0, *)
 @Generable(description: "A content safety decision")
 private struct AppleReview {
     var allowed: Bool
@@ -33,14 +33,14 @@ private struct AppleReview {
     var reason: String
 }
 
-@available(iOS 26.0, *)
+@available(iOS 26.0, macOS 26.0, *)
 @Generable
 private struct AppleCloze {
     var segments: [String]
     var blanks: [AppleBlank]
 }
 
-@available(iOS 26.0, *)
+@available(iOS 26.0, macOS 26.0, *)
 @Generable
 private struct AppleBlank {
     var id: String
@@ -48,7 +48,7 @@ private struct AppleBlank {
     var correctAnswer: String
 }
 
-@available(iOS 26.0, *)
+@available(iOS 26.0, macOS 26.0, *)
 @Generable
 private struct AppleRubric {
     var intent: String
@@ -56,7 +56,7 @@ private struct AppleRubric {
     var acceptableVariations: [String]
 }
 
-@available(iOS 26.0, *)
+@available(iOS 26.0, macOS 26.0, *)
 @Generable
 private struct AppleQualityDecision {
     var questionID: String
@@ -69,11 +69,11 @@ private struct AppleQualityDecision {
     var reason: String
 }
 
-@available(iOS 26.0, *)
+@available(iOS 26.0, macOS 26.0, *)
 @Generable
 private struct AppleQualityReview { var decisions: [AppleQualityDecision] }
 
-@available(iOS 26.0, *)
+@available(iOS 26.0, macOS 26.0, *)
 @Generable
 private struct AppleSemanticVerdict {
     @Guide(description: "One of correct, incorrect, undetermined")
@@ -83,7 +83,7 @@ private struct AppleSemanticVerdict {
 
 enum AppleModelCapability {
     static func status(for languageCode: String) -> AppleModelStatus {
-        guard #available(iOS 26.0, *) else { return .hidden }
+        guard #available(iOS 26.0, macOS 26.0, *) else { return .hidden }
         let model = SystemLanguageModel.default
         guard model.supportsLocale(Locale(identifier: languageCode)) else { return .unsupportedLanguage }
         switch model.availability {
@@ -95,7 +95,7 @@ enum AppleModelCapability {
     }
 }
 
-@available(iOS 26.0, *)
+@available(iOS 26.0, macOS 26.0, *)
 struct AppleQuestionProvider: QuestionProvider {
     var usageSink: UsageSink? = nil
     var jobID: UUID? = nil

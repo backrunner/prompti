@@ -40,6 +40,23 @@
           }
         }
       }
+    },
+    "NSLocalNetworkUsageDescription": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Prompti connects to local AI or TTS servers only when you explicitly configure a local or LAN server."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "仅在你主动配置本地或局域网 AI / TTS 服务时，Prompti 才会访问局域网。"
+          }
+        }
+      }
     }
   },
   "version": "1.0"

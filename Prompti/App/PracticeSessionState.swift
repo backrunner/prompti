@@ -88,11 +88,24 @@ final class PracticeSessionState {
                     .sorted { $0.createdAt < $1.createdAt }
                 let signatures = Set(relevant.map { $0.question.contentSignature })
                 batch.previousQuestions = relevant.map(\.question)
-                batch.previousPrompts = Array(existing.filter { $0.destinationID == request.destination.id && $0.languageCode == request.language.code }
-                    .sorted { $0.createdAt < $1.createdAt }.suffix(30).map(\.prompt))
+                batch.previousPrompts = Array(relevant.suffix(30).map(\.prompt))
+                batch.reportFocusHints = QuestionInventory.recentReportHints(
+                    attempts: (try? context.fetch(FetchDescriptor<AttemptRecord>())) ?? [],
+                    destinationID: request.destination.id,
+                    languageCode: request.language.code
+                )
                 let activeRequest = batch
+                // For remote/local-server fills of 4+ questions:
+                // - When the user has 0 ready questions, use hybrid fast-first so question 1 arrives ASAP.
+                // - When the user already has ready questions, pack remaining fills into 3-question batches.
+                let strategy: BatchStrategy
+                if !configuration.kind.isOnDevice && activeRequest.count >= 4 {
+                    strategy = records.isEmpty ? .hybridFirstFast(batchSize: 3) : .fixedBatch(3)
+                } else {
+                    strategy = .single
+                }
                 _ = try await generation.generate(batch, configuration: configuration, jobID: id,
-                    excluding: signatures, deadline: deadline) { [weak self] event in
+                    excluding: signatures, batchStrategy: strategy, deadline: deadline) { [weak self] event in
                     await self?.handleGenerationEvent(event, request: activeRequest, operation: operation)
                 }
                 try Task.checkCancellation()
@@ -145,7 +158,7 @@ enum QuestionInventory {
         let existing = try context.fetch(FetchDescriptor<QuestionRecord>())
         let relevant = existing.filter { $0.destinationID == request.destination.id && $0.languageCode == request.language.code }
             .sorted { $0.createdAt < $1.createdAt }
-        var duplicates = QuestionDuplicateIndex(questions: relevant.map(\.question))
+        var duplicates = QuestionDuplicateIndex(questions: relevant.map(\.question), languageCode: request.language.code)
         var ids = Set(existing.map(\.id))
         var saved: [QuestionRecord] = []
         do {
@@ -166,18 +179,42 @@ enum QuestionInventory {
     }
 
     static func available(_ questions: [QuestionRecord], attempts: [AttemptRecord], destinationID: String,
-                          languageCode: String, explanationLanguage: ExplanationLanguage, difficulty: TrainingDifficulty) -> [QuestionRecord] {
+                          languageCode: String, explanationLanguage: ExplanationLanguage, difficulty: TrainingDifficulty,
+                          sceneIDs: Set<String>? = nil, kinds: Set<QuestionKind>? = nil) -> [QuestionRecord] {
         let attempted = Set(attempts.map(\.questionID))
         let relevant = questions.filter { $0.destinationID == destinationID && $0.languageCode == languageCode }
         var duplicates = QuestionDuplicateIndex(questions: relevant.filter {
             $0.isQuarantined || $0.isArchived || attempted.contains($0.id)
-        }.map(\.question))
+        }.map(\.question), languageCode: languageCode)
         return questions.filter {
             !$0.isQuarantined && !$0.isArchived && !attempted.contains($0.id)
                 && $0.destinationID == destinationID && $0.languageCode == languageCode
                 && $0.explanationLanguageCode == explanationLanguage.rawValue && $0.difficultyRaw == difficulty.rawValue
+                && (sceneIDs == nil || sceneIDs!.contains($0.sceneID))
+                && (kinds == nil || kinds!.contains(QuestionKind(rawValue: $0.kindRaw) ?? .multipleChoice))
                 && duplicates.insert($0.question)
         }
+    }
+
+    /// Converts recent learner report categories into safe, non-sensitive quality
+    /// reminders so repeated pain points steer future generation away from them.
+    static func recentReportHints(attempts: [AttemptRecord], destinationID: String, languageCode: String) -> [String] {
+        let recent = attempts
+            .filter { $0.result == .reported && $0.destinationID == destinationID && $0.languageCode == languageCode }
+            .sorted { $0.createdAt > $1.createdAt }
+            .prefix(20)
+        let counts = Dictionary(grouping: recent.compactMap { ReportReason(rawValue: $0.reasonRaw) }, by: { $0 }).mapValues(\.count)
+        var hints: [String] = []
+        if counts[.incorrectAnswer, default: 0] >= 2 {
+            hints.append("double-check that exactly one answer is unambiguously correct and distractors are clearly wrong")
+        }
+        if counts[.unnaturalLanguage, default: 0] >= 2 {
+            hints.append("prioritize idiomatic, everyday spoken phrasing and natural politeness over textbook translations")
+        }
+        if counts[.unrelatedToDestination, default: 0] >= 2 {
+            hints.append("keep the exchange grounded in the selected destination and scene")
+        }
+        return hints
     }
 
     static func clearUnused(context: ModelContext) throws {

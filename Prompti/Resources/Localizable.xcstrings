@@ -2308,15 +2308,7 @@
       }
     },
     "Prompti": {
-      "extractionState": "manual",
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Prompti"
-          }
-        }
-      }
+      "shouldTranslate": false
     },
     "Prompti could not confidently match the key phrase, so this attempt was not scored.": {
       "extractionState": "manual",
@@ -4294,7 +4286,14 @@
       }
     },
     "%@ · %@": {
-      "shouldTranslate": false
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$@ · %2$@"
+          }
+        }
+      }
     },
     "%@ · %@ requests/week": {
       "localizations": {
@@ -7849,6 +7848,806 @@
           "stringUnit": {
             "state": "translated",
             "value": "题目内容会发送至 TypeSafe，审核和连接测试可能产生费用。Key 仅保存在本机。"
+          }
+        }
+      }
+    },
+    "Start ready questions": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "立即练习已备题目"
+          }
+        }
+      }
+    },
+    "Generate fresh questions": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "重新生成新题目"
+          }
+        }
+      }
+    },
+    "System voice": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "系统语音"
+          }
+        }
+      }
+    },
+    "Neural / Custom TTS": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "神经网络 / 自定义 TTS"
+          }
+        }
+      }
+    },
+    "Voice & pronunciation": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "语音与朗读"
+          }
+        }
+      }
+    },
+    "Auto-play listening prompts": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "自动朗读对话题干"
+          }
+        }
+      }
+    },
+    "Voice engine": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "语音引擎"
+          }
+        }
+      }
+    },
+    "Automatic (highest quality)": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "自动（最高音质）"
+          }
+        }
+      }
+    },
+    "%@ · %@ (%@)": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$@ · %2$@（%3$@）"
+          }
+        }
+      }
+    },
+    "Preview voice": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "试听语音"
+          }
+        }
+      }
+    },
+    "Prompti automatically chooses the highest-quality installed voice for each destination's accent. You can download free Enhanced or Premium voices in System Settings.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Prompti 会自动为目的地口音选择本机已安装的最高音质语音。你也可以在系统设置中免费下载增强或高音质语音包。"
+          }
+        }
+      }
+    },
+    "Allow local network server": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "允许本地 / 局域网服务"
+          }
+        }
+      }
+    },
+    "Voice": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "音色"
+          }
+        }
+      }
+    },
+    "Replace TTS API key (optional for local)": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "替换 TTS API Key（本地服务可留空）"
+          }
+        }
+      }
+    },
+    "TTS API key (optional for local)": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "TTS API Key（本地服务可留空）"
+          }
+        }
+      }
+    },
+    "Test voice": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "测试语音"
+          }
+        }
+      }
+    },
+    "Clear audio cache": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "清理音频缓存"
+          }
+        }
+      }
+    },
+    "Cached audio clips removed from this device.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已清理本机音频缓存。"
+          }
+        }
+      }
+    },
+    "Remove saved TTS key": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "删除已保存的 TTS 密钥"
+          }
+        }
+      }
+    },
+    "Compatible with OpenAI /v1/audio/speech and private local TTS servers (such as Kokoro-FastAPI or Speaches). Audio clips are cached only on this device and automatically fall back to the system voice when offline.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "兼容 OpenAI /v1/audio/speech 与本地私有 TTS 服务（如 Kokoro-FastAPI、Speaches）。音频仅缓存在本机，离线时自动回退到系统语音。"
+          }
+        }
+      }
+    },
+    "TTS voice connected and playing.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "TTS 语音已连接并正在播放。"
+          }
+        }
+      }
+    },
+    "Stop audio": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "停止播放"
+          }
+        }
+      }
+    },
+    "Listen": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "朗读"
+          }
+        }
+      }
+    },
+    "Hear answer": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "听参考答案"
+          }
+        }
+      }
+    },
+    "Enter a valid HTTPS TTS endpoint, or enable local network access for a private local server.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请输入有效的 HTTPS TTS 地址，或开启本地/局域网服务以连接私有服务。"
+          }
+        }
+      }
+    },
+    "Add an API key for your remote TTS service, or use a local server.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请为远端 TTS 服务填入 API Key，或改用本地服务。"
+          }
+        }
+      }
+    },
+    "TTS request failed with status %lld.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "TTS 请求失败，状态码 %lld。"
+          }
+        }
+      }
+    },
+    "The TTS service returned empty audio.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "TTS 服务返回了空音频。"
+          }
+        }
+      }
+    },
+    "Premium": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "高音质"
+          }
+        }
+      }
+    },
+    "Enhanced": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "增强"
+          }
+        }
+      }
+    },
+    "Standard": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "标准"
+          }
+        }
+      }
+    },
+    "MLX On-Device": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "MLX 本地推理"
+          }
+        }
+      }
+    },
+    "MLX On-Device (Mac)": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "MLX 本地模型（Mac）"
+          }
+        }
+      }
+    },
+    "Local / Private Server": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "本地 / 私有服务"
+          }
+        }
+      }
+    },
+    "Local Server (Ollama / LM Studio)": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "本地服务（Ollama / LM Studio）"
+          }
+        }
+      }
+    },
+    "Private Apple Silicon MLX": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "私有 Apple Silicon MLX 推理"
+          }
+        }
+      }
+    },
+    "Hugging Face MLX model ID": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Hugging Face MLX 模型 ID"
+          }
+        }
+      }
+    },
+    "Downloading & loading model weights locally…": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在本机下载并加载模型权重…"
+          }
+        }
+      }
+    },
+    "Model loaded": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "模型已加载"
+          }
+        }
+      }
+    },
+    "Download & load model": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "下载并加载模型"
+          }
+        }
+      }
+    },
+    "Unload": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "释放内存"
+          }
+        }
+      }
+    },
+    "Runs open-weight models directly on your Mac with grammar-constrained JSON output. No cloud account, API key, or external runtime required.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在 Mac 本机直接运行开源权重模型，并采用语法约束确保 JSON 结构准确。无需云账号、API Key 或额外运行环境。"
+          }
+        }
+      }
+    },
+    "Private local / LAN server": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "私有本地 / 局域网服务"
+          }
+        }
+      }
+    },
+    "Scan local servers": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "扫描本地服务"
+          }
+        }
+      }
+    },
+    "Use %@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "使用 %@"
+          }
+        }
+      }
+    },
+    "%lld models · %@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$lld 个模型 · %2$@"
+          }
+        }
+      }
+    },
+    "Model ID (e.g. qwen3:14b)": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "模型 ID（如 qwen3:14b）"
+          }
+        }
+      }
+    },
+    "Optional API key (leave blank for Ollama / LM Studio)": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "可选 API Key（Ollama / LM Studio 可留空）"
+          }
+        }
+      }
+    },
+    "Connect to Ollama, LM Studio, MLX-LM Server, or a private Mac on your local network. Public endpoints still require HTTPS.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "可连接 Ollama、LM Studio、MLX-LM Server 或局域网内的私有 Mac 服务。公网地址仍严格要求 HTTPS。"
+          }
+        }
+      }
+    },
+    "No local server found on default ports (Ollama :11434, LM Studio :1234, MLX/llama.cpp :8080). Enter a local or LAN URL manually.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未在默认端口发现本地服务（Ollama :11434、LM Studio :1234、MLX/llama.cpp :8080），请手动填写本地或局域网地址。"
+          }
+        }
+      }
+    },
+    "Question Studio": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "题库工坊"
+          }
+        }
+      }
+    },
+    "Model settings": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "模型设置"
+          }
+        }
+      }
+    },
+    "%@ · %@ · %@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$@ · %2$@ · %3$@"
+          }
+        }
+      }
+    },
+    "%lld ready in synced tray": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已同步题库中有 %lld 道待练"
+          }
+        }
+      }
+    },
+    "No model configured": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "尚未配置模型"
+          }
+        }
+      }
+    },
+    "Configure": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "配置"
+          }
+        }
+      }
+    },
+    "Batch preparation": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "批量备题"
+          }
+        }
+      }
+    },
+    "Prepare high-quality questions on Mac and sync automatically to iPhone via iCloud.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "借助 Mac 算力批量生成高质量题目，并通过 iCloud 自动同步到 iPhone。"
+          }
+        }
+      }
+    },
+    "Questions to prepare": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "本次准备题数"
+          }
+        }
+      }
+    },
+    "Throughput mode": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "吞吐模式"
+          }
+        }
+      }
+    },
+    "Single-question precision (1/call)": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "单题精制（每次 1 题）"
+          }
+        }
+      }
+    },
+    "Balanced batching (3/call)": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "均衡批量（每次 3 题）"
+          }
+        }
+      }
+    },
+    "Fast studio batching (4/call)": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "高速批量（每次 4 题）"
+          }
+        }
+      }
+    },
+    "Stop preparation": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "停止准备"
+          }
+        }
+      }
+    },
+    "Prepare & sync %lld questions": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "生成并同步 %lld 道题目"
+          }
+        }
+      }
+    },
+    "%lld of %lld questions saved": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已保存 %1$lld / %2$lld 道题目"
+          }
+        }
+      }
+    },
+    "Recently prepared": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "本次已备题目"
+          }
+        }
+      }
+    },
+    "Already saved and queued for iCloud sync.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已保存至本地并排队同步至 iCloud。"
+          }
+        }
+      }
+    },
+    "Prepared %lld questions. They are saved and syncing to your other devices via iCloud.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已准备 %lld 道题目，现已保存并正通过 iCloud 同步到你的其他设备。"
+          }
+        }
+      }
+    },
+    "Preparation stopped. %lld approved questions remain saved.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已停止准备，%lld 道已通过审核的题目已保留。"
+          }
+        }
+      }
+    },
+    "On-device MLX requires a physical Apple Silicon iPhone, iPad, or Mac.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "端侧 MLX 推理需要 Apple Silicon 真机（iPhone、iPad 或 Mac）。"
+          }
+        }
+      }
+    },
+    "Preparing approved questions in the background…": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在后台准备已过审的题目…"
+          }
+        }
+      }
+    },
+    "Preparation runs in the foreground and during eligible background windows, pausing in Low Power Mode, on low battery, or on a constrained connection. Local/on-device models do not consume cloud API quotas.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "提前备题会在前台与系统允许的后台窗口运行，在低电量、低电源模式或受限网络下自动暂停。本地/端侧模型不消耗云端 API 额度。"
+          }
+        }
+      }
+    },
+    "Auto-prepare synced iPhone trips on Mac": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在 Mac 上自动为同步的 iPhone 行程备题"
+          }
+        }
+      }
+    },
+    "Synced tray target": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "同步题库目标数量"
+          }
+        }
+      }
+    },
+    "While Prompti is open on Mac, it automatically tops up your synced iCloud destination so iPhone starts immediately without waiting.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "当 Prompti 在 Mac 上打开时，会自动为 iCloud 同步的当前目的地补充题库，让 iPhone 打开即可直接练习无需等待。"
+          }
+        }
+      }
+    },
+    "Wave %lld of %lld · Creating %lld · Checking %lld": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "第 %1$lld / %2$lld 波 · 正在生成 %3$lld · 正在审核 %4$lld"
+          }
+        }
+      }
+    },
+    "Clear downloaded weights": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "清理已下载权重"
+          }
+        }
+      }
+    },
+    "Downloaded MLX model cache cleared from this device.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已清理本机下载的 MLX 模型缓存。"
+          }
+        }
+      }
+    },
+    "Downloads quantized open-weight models on demand over the network (never bundled in the app) and runs locally on Apple Silicon with grammar-constrained JSON output. Device memory: %lld GB.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "按需通过网络下载量化开源模型（不打包进 App），在 Apple Silicon 本机运行并通过语法约束确保 JSON 结构准确。当前设备内存：%lld GB。"
           }
         }
       }

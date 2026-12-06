@@ -5,6 +5,26 @@ enum QuestionGenerationStage: Sendable {
     case reviewing
 }
 
+/// Controls how pending slots are packed into provider calls.
+/// - `single`: 1 question per call (lowest latency per item, default for tests/on-device).
+/// - `hybridFirstFast`: slot 0 runs as a 1-question fast lane for instant session start,
+///   while sibling/subsequent slots pack into batches of `batchSize` (2–4) to slash round trips.
+/// - `fixedBatch`: every eligible wave packs up to `batchSize` questions per generate+review call
+///   (ideal for macOS Question Studio and background inventory preparation).
+enum BatchStrategy: Equatable, Sendable {
+    case single
+    case hybridFirstFast(batchSize: Int = 3)
+    case fixedBatch(Int)
+
+    var maxBatchSize: Int {
+        switch self {
+        case .single: 1
+        case .hybridFirstFast(let size): max(1, min(4, size))
+        case .fixedBatch(let size): max(1, min(4, size))
+        }
+    }
+}
+
 /// Incremental pipeline signals. `.stage` may move backwards internally when a
 /// rejected question is regenerated; callers that display progress should keep the
 /// furthest stage shown instead of regressing.
@@ -22,7 +42,23 @@ actor QuestionGenerationService {
     private let providerFactory: ProviderFactory?
     private let reviewMode: @Sendable () async -> QuestionReviewMode
     private let fastReviewerFactory: (@Sendable (UUID) throws -> any FastQuestionReviewer)?
+    #if canImport(MLXLLM) && canImport(MLXLMCommon) && canImport(MLXHuggingFace) && canImport(HuggingFace) && canImport(Tokenizers)
+    private let mlxRuntime: MLXRuntimeStore?
+    #endif
 
+    #if canImport(MLXLLM) && canImport(MLXLMCommon) && canImport(MLXHuggingFace) && canImport(HuggingFace) && canImport(Tokenizers)
+    init(secureStore: SecureStore, usageSink: UsageSink? = nil, providerFactory: ProviderFactory? = nil,
+         reviewMode: @escaping @Sendable () async -> QuestionReviewMode = { .generationModel },
+         fastReviewerFactory: (@Sendable (UUID) throws -> any FastQuestionReviewer)? = nil,
+         mlxRuntime: MLXRuntimeStore? = nil) {
+        self.secureStore = secureStore
+        self.usageSink = usageSink
+        self.providerFactory = providerFactory
+        self.reviewMode = reviewMode
+        self.fastReviewerFactory = fastReviewerFactory
+        self.mlxRuntime = mlxRuntime
+    }
+    #else
     init(secureStore: SecureStore, usageSink: UsageSink? = nil, providerFactory: ProviderFactory? = nil,
          reviewMode: @escaping @Sendable () async -> QuestionReviewMode = { .generationModel },
          fastReviewerFactory: (@Sendable (UUID) throws -> any FastQuestionReviewer)? = nil) {
@@ -32,14 +68,24 @@ actor QuestionGenerationService {
         self.reviewMode = reviewMode
         self.fastReviewerFactory = fastReviewerFactory
     }
+    #endif
+
+    private enum GroupOutcome: Sendable {
+        case outline([String])
+        case batch(BatchResult)
+    }
 
     private struct BatchResult: Sendable {
         var slot: Int
+        var extraSlots: [Int] = []
+        var requestedCount: Int = 1
         var batchID: UUID
         var questions: [GeneratedQuestion]
         var error: Error?
         var budgetExhausted = false
         var review: QuestionReviewProvenance? = nil
+        var retryReason: String? = nil
+        var diversityKeys: [String] = []
     }
 
     /// One reservation table per job, shared by parallel questions before review.
@@ -49,25 +95,50 @@ actor QuestionGenerationService {
         var ids = Set<UUID>()
         var duplicates: QuestionDuplicateIndex
 
-        init(signatures: Set<String>, history: [GeneratedQuestion]) {
+        init(signatures: Set<String>, history: [GeneratedQuestion], languageCode: String? = nil) {
             self.signatures = signatures
-            duplicates = QuestionDuplicateIndex(questions: history)
+            duplicates = QuestionDuplicateIndex(questions: history, languageCode: languageCode, maxSameOpeningPerSession: 2)
         }
 
-        func reserve(_ questions: [GeneratedQuestion]) -> [GeneratedQuestion] {
-            questions.filter { ids.insert($0.id).inserted
-                && signatures.insert($0.contentSignature).inserted && duplicates.insert($0) }
+        func reserve(_ questions: [GeneratedQuestion]) -> (kept: [GeneratedQuestion], rejectionGuidance: String?) {
+            var kept: [GeneratedQuestion] = []
+            var firstGuidance: String?
+            for question in questions {
+                guard ids.insert(question.id).inserted,
+                      signatures.insert(question.contentSignature).inserted else {
+                    firstGuidance = firstGuidance ?? DuplicateRejectionReason.exactDuplicate.retryGuidance
+                    continue
+                }
+                if let reason = duplicates.checkAndInsert(question) {
+                    firstGuidance = firstGuidance ?? reason.retryGuidance
+                    continue
+                }
+                kept.append(question)
+            }
+            return (kept, firstGuidance)
         }
     }
 
     private func provider(configuration: ProviderConfiguration, jobID: UUID) throws -> any QuestionProvider {
         if let providerFactory { return try providerFactory(configuration, jobID) }
-        if configuration.kind == .apple {
-            guard #available(iOS 26.0, *) else { throw GenerationError.modelUnavailable }
+        switch configuration.kind {
+        case .apple:
+            guard #available(iOS 26.0, macOS 26.0, *) else { throw GenerationError.modelUnavailable }
             return AppleQuestionProvider(usageSink: usageSink, jobID: jobID)
+        case .mlxOnDevice:
+            #if canImport(MLXLLM) && canImport(MLXLMCommon) && canImport(MLXHuggingFace) && canImport(HuggingFace) && canImport(Tokenizers)
+            guard let mlxRuntime else { throw GenerationError.modelUnavailable }
+            return MLXQuestionProvider(modelID: configuration.model, runtime: mlxRuntime, usageSink: usageSink, jobID: jobID)
+            #else
+            throw GenerationError.unsupportedProvider
+            #endif
+        case .localServer:
+            let key = secureStore.readAPIKey(for: configuration) ?? ""
+            return RemoteAIClient(configuration: configuration, apiKey: key, usageSink: usageSink, jobID: jobID)
+        default:
+            guard let key = secureStore.readAPIKey(for: configuration), !key.isEmpty else { throw GenerationError.missingAPIKey }
+            return RemoteAIClient(configuration: configuration, apiKey: key, usageSink: usageSink, jobID: jobID)
         }
-        guard let key = secureStore.readAPIKey(for: configuration), !key.isEmpty else { throw GenerationError.missingAPIKey }
-        return RemoteAIClient(configuration: configuration, apiKey: key, usageSink: usageSink, jobID: jobID)
     }
 
     func reviewScene(_ input: String, configuration: ProviderConfiguration) async throws -> SceneReview {
@@ -79,14 +150,18 @@ actor QuestionGenerationService {
         return SceneReview(isAllowed: true, normalized: try ContentSafety.normalizeScene(review.normalized), reason: review.reason)
     }
 
-    /// Each slot generates and reviews one question independently. A rejected
-    /// slot gets at most two fresh attempts, within the same bounded job.
+    /// Each slot generates and reviews one question independently (or in small
+    /// batches when `batchSize > 1`, e.g. for macOS Question Studio / background
+    /// preparation). A rejected slot gets at most two fresh attempts with targeted
+    /// failure guidance, within the same bounded job.
     func generate(
         _ request: TrainingRequest,
         configuration: ProviderConfiguration,
         jobID: UUID = UUID(),
         excluding signatures: Set<String> = [],
         allowsRegeneration: Bool = true,
+        batchSize: Int = 1,
+        batchStrategy: BatchStrategy? = nil,
         reserveAdditionalAttempt: (@Sendable () async -> Bool)? = nil,
         deadline: ContinuousClock.Instant? = nil,
         events: (@Sendable (QuestionGenerationEvent) async throws -> Void)? = nil
@@ -148,8 +223,26 @@ actor QuestionGenerationService {
             }
         } else { reviewer = nil }
         let provider = try provider(configuration: configuration, jobID: jobID)
-        // Remote providers tolerate a few parallel calls; the on-device model is serialized.
-        let concurrency = configuration.kind == .apple ? 1 : 3
+        // Remote cloud providers tolerate 3 parallel calls; local servers use 2;
+        // on-device Apple/MLX models serialize to keep GPU/unified memory responsive.
+        let concurrency: Int = switch configuration.kind {
+        case .apple, .mlxOnDevice: 1
+        case .localServer: 2
+        default: 3
+        }
+        let effectiveStrategy: BatchStrategy
+        if let batchStrategy {
+            effectiveStrategy = batchStrategy
+        } else if batchSize > 1 {
+            effectiveStrategy = .fixedBatch(batchSize)
+        } else {
+            effectiveStrategy = .single
+        }
+        let clampedBatchSize = effectiveStrategy.maxBatchSize
+        let reserveFirstFastLane: Bool = {
+            if case .hybridFirstFast = effectiveStrategy { return true }
+            return false
+        }()
         let deadline = deadline ?? ContinuousClock.now.advanced(by: Self.jobDuration(for: request.count))
         // Forgiving mode deliberately asks for a small candidate cushion. The
         // final set is still capped at the requested count, so extra approved
@@ -158,36 +251,62 @@ actor QuestionGenerationService {
             ? min(10, max(2, (request.count + 1) / 2)) : 0
         let generationTarget = request.count + extraCandidates
         let maxAttemptsPerQuestion = allowsRegeneration ? 3 : 1
-        let candidateFilter = CandidateFilter(signatures: signatures, history: request.previousQuestions)
+        let candidateFilter = CandidateFilter(signatures: signatures, history: request.previousQuestions, languageCode: request.language.code)
         let sceneSlots = SceneGenerationPlan.slots(for: request)
         let kinds: [QuestionKind] = [.multipleChoice, .cloze, .spoken].filter { request.kinds.contains($0) }
-        let goals = ["clarify an unfamiliar word", "ask for a recommendation", "state a preference",
-                     "confirm a quantity", "correct a misunderstanding", "request an alternative",
-                     "check an ingredient or included item", "ask for help with the next step",
-                     "arrange takeaway or collection", "settle payment"].shuffled()
-        let perspectives = ["an unfamiliar item or service", "a different kind of venue",
-                            "a local everyday routine", "a choice between alternatives",
-                            "a small mix-up to resolve", "a request with a practical constraint",
-                            "local courtesy in the selected situation", "a useful local expression in the learning language"].shuffled()
+        // Pre-assign mutually exclusive, history-aware micro-scenarios so parallel
+        // chains never collide on the same travel cliché.
+        var initialPlans = DiversityPlanner.plans(for: sceneSlots, kinds: kinds, previousQuestions: request.previousQuestions)
+        let shouldOutline = configuration.kind != .apple
+            && (request.count >= 4 || (request.customScene != nil && request.count >= 2))
+        let initialOverused = DiversityPlanner.overusedConstraints(
+            from: request.previousQuestions,
+            languageCode: request.language.code
+        )
+        // For fixed batches / Studio waves, brainstorm all slot briefs in one shared
+        // context window before fanning out. For hybrid first-fast sessions, overlap
+        // outlining slots 1..<N behind slot 0 so Question #1 incurs zero extra delay.
+        if shouldOutline, !reserveFirstFastLane {
+            let briefs = await provider.planScenarioBriefs(
+                for: request,
+                slots: initialPlans,
+                avoidOpenings: initialOverused.openings,
+                avoidKeywords: initialOverused.keywords
+            )
+            for idx in 0..<min(initialPlans.count, briefs.count) {
+                initialPlans[idx].creativeBrief = briefs[idx]
+            }
+        }
+        let needsDeferredOutline = shouldOutline && reserveFirstFastLane && initialPlans.count > 1
 
         // All mutable scheduler state lives inside the group body so nothing is
         // sent across isolation domains while children are running.
-        let approved: [GeneratedQuestion] = try await withThrowingTaskGroup(of: BatchResult.self) { group in
+        let approved: [GeneratedQuestion] = try await withThrowingTaskGroup(of: GroupOutcome.self) { group in
+            var awaitingDeferredOutline = needsDeferredOutline
             var seen = signatures
-            var duplicates = QuestionDuplicateIndex(questions: request.previousQuestions)
+            var duplicates = QuestionDuplicateIndex(
+                questions: request.previousQuestions,
+                languageCode: request.language.code,
+                maxSameOpeningPerSession: 2
+            )
             var approved: [GeneratedQuestion] = []
             var approvedIDs = Set<UUID>()
             var pending = Array(0..<generationTarget)
             var attempts = Array(repeating: 0, count: generationTarget)
             var slotScenes: [TravelScene?] = sceneSlots.map { $0 } + Array(repeating: nil, count: extraCandidates)
+            var slotPlans: [SlotScenarioPlan?] = initialPlans.map { $0 } + Array(repeating: nil, count: extraCandidates)
+            var slotRetryGuidance: [Int: String] = [:]
+            var usedDiversityKeys = Set(request.previousQuestions.compactMap { $0.generation?.diversityKey } + initialPlans.map(\.diversityKey))
+            var jobFactCounts: [String: Int] = [:]
             var remainingByScene = Dictionary(grouping: sceneSlots, by: \.id).mapValues(\.count)
             var activeByScene: [String: Int] = [:]
-            var inFlight = 0
+            var inFlightRequests = 0
+            var inFlightQuestions = 0
             var firstError: Error?
             var terminalError = false
             func schedule() -> Bool {
                 guard !Task.isCancelled, approved.count < request.count, !terminalError, !pending.isEmpty,
-                      approved.count + inFlight < generationTarget,
+                      approved.count + inFlightQuestions < generationTarget,
                       ContinuousClock.now < deadline else { return false }
                 // Successful peers may have filled a retry's scene already.
                 pending.removeAll { slot in
@@ -203,42 +322,149 @@ actor QuestionGenerationService {
                         < remainingByScene[$1.id, default: 0] - activeByScene[$1.id, default: 0]
                 }) else { return false }
                 slotScenes[slot] = scene
+                let assignedKind = kinds[slot % kinds.count]
                 let needsReservation = slot >= request.count || attempts[slot] > 0
+                let plan: SlotScenarioPlan
+                if attempts[slot] == 0, let preset = slotPlans[slot], preset.sceneID == scene.id {
+                    plan = preset
+                } else {
+                    let fresh = DiversityPlanner.nextPlan(for: scene.id, kind: assignedKind, avoidingKeys: usedDiversityKeys)
+                    usedDiversityKeys.insert(fresh.diversityKey)
+                    slotPlans[slot] = fresh
+                    plan = fresh
+                }
+
+                // Pack up to `clampedBatchSize` same-scene, same-kind pending slots into
+                // one generate+review round-trip (keeping slot 0 as a 1-question fast lane
+                // in `.hybridFirstFast` mode so the first question arrives immediately).
+                var packedExtraSlots: [Int] = []
+                let allowPackingThisSlot = clampedBatchSize > 1
+                    && attempts[slot] == 0
+                    && slot < request.count
+                    && (!reserveFirstFastLane || slot > 0)
+                if allowPackingThisSlot {
+                    let remainingSceneNeed = remainingByScene[scene.id, default: 0] - activeByScene[scene.id, default: 0]
+                    let remainingTotalHeadroom = max(0, generationTarget - (approved.count + inFlightQuestions) - 1)
+                    let maxExtras = min(clampedBatchSize - 1, remainingSceneNeed - 1, remainingTotalHeadroom)
+                    if maxExtras > 0 {
+                        let extraSlots = pending.filter { candidate in
+                            candidate < request.count && attempts[candidate] == 0
+                                && slotScenes[candidate]?.id == scene.id
+                                && kinds[candidate % kinds.count] == assignedKind
+                        }.prefix(maxExtras)
+                        if !extraSlots.isEmpty {
+                            packedExtraSlots = Array(extraSlots)
+                            let consumed = Set(packedExtraSlots)
+                            pending.removeAll { consumed.contains($0) }
+                        }
+                    }
+                }
+                let requestedInBatch = 1 + packedExtraSlots.count
+                var batchPlans: [SlotScenarioPlan] = [plan]
+                for extraSlot in packedExtraSlots {
+                    if let preset = slotPlans[extraSlot], preset.sceneID == scene.id {
+                        batchPlans.append(preset)
+                    } else {
+                        let fresh = DiversityPlanner.nextPlan(for: scene.id, kind: assignedKind, avoidingKeys: usedDiversityKeys)
+                        usedDiversityKeys.insert(fresh.diversityKey)
+                        slotPlans[extraSlot] = fresh
+                        batchPlans.append(fresh)
+                    }
+                }
+
                 var batch = request
-                batch.count = 1
-                batch.kinds = [kinds[slot % kinds.count]]
-                batch.previousPrompts = Array((request.previousPrompts + approved.map(\.prompt)).suffix(30))
+                batch.count = requestedInBatch
+                batch.kinds = [assignedKind]
+                batch.previousPrompts = Array((request.previousPrompts + approved.map(\.prompt)).suffix(12))
                 batch.scenes = [scene]
-                let variation = slot + attempts[slot] * generationTarget
-                var diversityHint = goals[variation % goals.count] + "; explore "
-                    + perspectives[variation % perspectives.count]
-                    + " (prefer " + kinds[slot % kinds.count].rawValue + ")"
+                batch.slotSeed = plan
+                batch.batchSeeds = requestedInBatch > 1 ? batchPlans : []
+                batch.featuredFacts = DiversityPlanner.selectFeaturedFacts(
+                    for: batch,
+                    previousQuestions: request.previousQuestions + approved,
+                    jobFactCounts: &jobFactCounts,
+                    limit: 3
+                )
+                let overused = DiversityPlanner.overusedConstraints(
+                    from: request.previousQuestions + approved,
+                    languageCode: request.language.code
+                )
+                batch.avoidOpenings = overused.openings
+                batch.avoidKeywords = overused.keywords
+                // Escalate generation temperature slightly on retries to break mode collapse.
+                batch.samplingTemperature = switch attempts[slot] {
+                case 0: 0.85
+                case 1: 0.95
+                default: 1.0
+                }
+                var diversityHint = plan.hintText
                 if attempts[slot] > 0 {
-                    diversityHint += "; Fresh replacement: the previous attempt was unusable. Recheck tourist role, structure, unique answer and all quality rules."
+                    let fix = slotRetryGuidance[slot]
+                        ?? "Recheck tourist role, structure, unique answer and all quality rules."
+                    batch.retryGuidance = fix
+                    diversityHint += "; Fresh replacement: " + fix
                 }
                 batch.diversityHint = diversityHint
                 let active = batch
                 let batchID = UUID()
+                let capturedExtraSlots = packedExtraSlots
+                let capturedKeys = batchPlans.map(\.diversityKey)
                 attempts[slot] += 1
-                inFlight += 1
-                activeByScene[scene.id, default: 0] += 1
+                for extra in packedExtraSlots { attempts[extra] += 1 }
+                inFlightRequests += 1
+                inFlightQuestions += requestedInBatch
+                activeByScene[scene.id, default: 0] += requestedInBatch
                 group.addTask {
                     if needsReservation, let reserveAdditionalAttempt, !(await reserveAdditionalAttempt()) {
-                        return BatchResult(slot: slot, batchID: batchID, questions: [], error: nil, budgetExhausted: true)
+                        return .batch(BatchResult(slot: slot, extraSlots: capturedExtraSlots, requestedCount: requestedInBatch,
+                                                  batchID: batchID, questions: [], error: nil, budgetExhausted: true))
                     }
-                    return await self.runBatch(active, slot: slot, batchID: batchID, provider: provider,
+                    return .batch(await self.runBatch(active, slot: slot, extraSlots: capturedExtraSlots, batchID: batchID, provider: provider,
                         deadline: deadline, candidateFilter: candidateFilter, reviewer: reviewer,
-                        configuration: configuration, events: events)
+                        configuration: configuration, diversityKeys: capturedKeys, events: events))
                 }
                 return true
             }
-            while inFlight < concurrency, schedule() { }
-            while let result = try await group.next() {
-                inFlight -= 1
+            if awaitingDeferredOutline {
+                // Launch slot 0 immediately (zero extra latency for Question #1) and
+                // run Stage-1 outlining as a sibling group task so slot 0's approved
+                // event delivers the instant it completes, even if outlining is slower.
+                _ = schedule()
+                let tailPlans = Array(initialPlans.dropFirst())
+                group.addTask {
+                    .outline(await provider.planScenarioBriefs(
+                        for: request,
+                        slots: tailPlans,
+                        avoidOpenings: initialOverused.openings,
+                        avoidKeywords: initialOverused.keywords
+                    ))
+                }
+            } else {
+                while inFlightRequests < concurrency, schedule() { }
+            }
+            while let outcome = try await group.next() {
+                let result: BatchResult
+                switch outcome {
+                case .outline(let briefs):
+                    awaitingDeferredOutline = false
+                    for (offset, brief) in briefs.enumerated() {
+                        let targetSlot = offset + 1
+                        if targetSlot < slotPlans.count {
+                            slotPlans[targetSlot]?.creativeBrief = brief
+                        }
+                    }
+                    while inFlightRequests < concurrency, schedule() { }
+                    continue
+                case .batch(let batchResult):
+                    result = batchResult
+                }
+                inFlightRequests = max(0, inFlightRequests - 1)
+                inFlightQuestions = max(0, inFlightQuestions - result.requestedCount)
                 guard let assignedScene = slotScenes[result.slot] else { throw GenerationError.malformedResponse }
-                activeByScene[assignedScene.id, default: 0] -= 1
+                activeByScene[assignedScene.id] = max(0, activeByScene[assignedScene.id, default: 0] - result.requestedCount)
                 try Task.checkCancellation()
                 try await events?(.activity(result.batchID, nil))
+                var deliveredCount = 0
                 if let error = result.error {
                     if let error = error as? TypeSafeReviewError {
                         group.cancelAll()
@@ -247,25 +473,31 @@ actor QuestionGenerationService {
                     if firstError == nil { firstError = error }
                     if error is CancellationError { throw CancellationError() }
                     if !Self.canRegenerate(after: error) { terminalError = true }
+                    slotRetryGuidance[result.slot] = "Return valid complete JSON matching the schema without truncation."
                 } else {
+                    if let retryReason = result.retryReason {
+                        slotRetryGuidance[result.slot] = retryReason
+                    }
                     var delivered: [GeneratedQuestion] = []
                     var remaining = remainingByScene[assignedScene.id, default: 0]
-                    for var question in result.questions where remaining > 0 {
+                    for (offset, var question) in result.questions.enumerated() where remaining > 0 {
                         guard approvedIDs.insert(question.id).inserted,
                               seen.insert(question.contentSignature).inserted,
                               duplicates.insert(question) else { continue }
+                        let key = offset < result.diversityKeys.count ? result.diversityKeys[offset] : result.diversityKeys.first
                         question.sceneID = question.sceneID ?? assignedScene.id
                         question.generation = GenerationMetadata(jobID: jobID, batchID: result.batchID,
                             provider: configuration.kind.rawValue, model: configuration.model, createdAt: .now,
                             sourceFactIDs: question.sourceFactIDs ?? [], checks: QuestionReview.checks,
                             sourceFacts: zip(PromptBuilder.factIDs(for: request), PromptBuilder.facts(for: request)).compactMap {
                                 (question.sourceFactIDs ?? []).contains($0.0) ? GenerationSourceFact(id: $0.0, text: $0.1) : nil
-                            }, review: result.review)
+                            }, review: result.review, diversityKey: key)
                         approved.append(question)
                         delivered.append(question)
                         remaining -= 1
                         remainingByScene[assignedScene.id] = remaining
                     }
+                    deliveredCount = delivered.count
                     if !delivered.isEmpty { try await events?(.approved(delivered)) }
                 }
                 try Task.checkCancellation()
@@ -273,12 +505,15 @@ actor QuestionGenerationService {
                     group.cancelAll()
                     break
                 }
-                if result.questions.isEmpty, !terminalError, !result.budgetExhausted,
-                   attempts[result.slot] < maxAttemptsPerQuestion {
-                    // Retry the failed slot immediately, without waiting for peers.
-                    pending.insert(result.slot, at: 0)
+                if deliveredCount < result.requestedCount, !terminalError, !result.budgetExhausted {
+                    let allSlots = [result.slot] + result.extraSlots
+                    let shortfallSlots = allSlots.dropFirst(deliveredCount)
+                    for retrySlot in shortfallSlots.reversed() where attempts[retrySlot] < maxAttemptsPerQuestion {
+                        if let reason = result.retryReason { slotRetryGuidance[retrySlot] = reason }
+                        pending.insert(retrySlot, at: 0)
+                    }
                 }
-                while inFlight < concurrency, schedule() { }
+                while !awaitingDeferredOutline && inFlightRequests < concurrency, schedule() { }
             }
             if approved.isEmpty {
                 if ContinuousClock.now >= deadline { throw GenerationError.timedOut }
@@ -291,17 +526,20 @@ actor QuestionGenerationService {
         return approved
     }
 
-    /// One question's generate -> validate -> review chain. Errors are returned so
-    /// sibling batches keep running; approved questions merge at the caller.
+    /// One question's (or small batch's) generate -> sanitize -> validate -> review chain.
+    /// Errors and failure diagnostics are returned so sibling batches keep running and
+    /// retries receive targeted guidance.
     private func runBatch(
         _ batch: TrainingRequest,
         slot: Int,
+        extraSlots: [Int] = [],
         batchID: UUID,
         provider: any QuestionProvider,
         deadline: ContinuousClock.Instant,
         candidateFilter: CandidateFilter,
         reviewer: (any FastQuestionReviewer)?,
         configuration: ProviderConfiguration,
+        diversityKeys: [String],
         events: (@Sendable (QuestionGenerationEvent) async throws -> Void)?
     ) async -> BatchResult {
         do {
@@ -311,19 +549,32 @@ actor QuestionGenerationService {
             let output = try await ProviderDeadline.run(until: min(deadline, .now.advanced(by: .seconds(120)))) {
                 try await provider.generate(batch)
             }
-            let valid = output.prefix(batch.count).filter {
-                ContentSafety.validate($0, request: batch)
-                    && $0.sourceFactIDs != nil
-                    && ($0.kind != .spoken || $0.rubric != nil)
-                    && ($0.kind != .cloze || $0.cloze != nil)
-            }.map { question in
-                var question = question
+            var firstFailure: String?
+            var valid: [GeneratedQuestion] = []
+            for raw in output.prefix(batch.count) {
+                var question = ContentSafety.sanitize(raw)
+                if let failure = ContentSafety.diagnose(question, request: batch) {
+                    firstFailure = firstFailure ?? failure.retryInstruction
+                    continue
+                }
+                guard question.sourceFactIDs != nil,
+                      question.kind != .spoken || question.rubric != nil,
+                      question.kind != .cloze || question.cloze != nil else {
+                    firstFailure = firstFailure ?? "Include all required structured fields (sourceFactIDs, cloze, or spoken rubric)."
+                    continue
+                }
                 question.sceneID = question.sceneID ?? batch.scenes.first?.id
-                return question
+                valid.append(question)
             }
             try Task.checkCancellation()
-            let candidates = await candidateFilter.reserve(valid)
-            guard !candidates.isEmpty else { return BatchResult(slot: slot, batchID: batchID, questions: [], error: nil) }
+            let reservation = await candidateFilter.reserve(valid)
+            let candidates = reservation.kept
+            guard !candidates.isEmpty else {
+                let reason = firstFailure ?? reservation.rejectionGuidance
+                    ?? "Previous candidate duplicated an existing question. Write a completely different travel exchange and vocabulary."
+                return BatchResult(slot: slot, extraSlots: extraSlots, requestedCount: batch.count, batchID: batchID,
+                                   questions: [], error: nil, retryReason: reason, diversityKeys: diversityKeys)
+            }
             try await events?(.activity(batchID, .reviewing))
             try await events?(.stage(.reviewing))
             let reviewed = try await ProviderDeadline.run(until: min(deadline, .now.advanced(by: .seconds(120)))) {
@@ -332,15 +583,45 @@ actor QuestionGenerationService {
             let decisions = reviewed.decisions
             try Task.checkCancellation()
             let ids = Set(candidates.map(\.id))
-            guard Set(decisions.map(\.questionID)).count == decisions.count,
+            guard !decisions.isEmpty,
+                  Set(decisions.map(\.questionID)).count == decisions.count,
                   decisions.allSatisfy({ ids.contains($0.questionID) }) else {
-                return BatchResult(slot: slot, batchID: batchID, questions: [], error: GenerationError.malformedResponse)
+                return BatchResult(slot: slot, extraSlots: extraSlots, requestedCount: batch.count, batchID: batchID,
+                                   questions: [], error: GenerationError.malformedResponse)
             }
             let allowed = Set(decisions.filter(\.approved).map(\.questionID))
-            return BatchResult(slot: slot, batchID: batchID, questions: candidates.filter { allowed.contains($0.id) }, error: nil, review: reviewed.provenance)
+            let approvedQuestions = candidates.filter { allowed.contains($0.id) }
+            let retryReason = approvedQuestions.count < batch.count ? Self.retryGuidance(from: decisions) : nil
+            return BatchResult(slot: slot, extraSlots: extraSlots, requestedCount: batch.count, batchID: batchID,
+                               questions: approvedQuestions, error: nil, review: reviewed.provenance,
+                               retryReason: retryReason, diversityKeys: diversityKeys)
         } catch {
-            return BatchResult(slot: slot, batchID: batchID, questions: [], error: error)
+            return BatchResult(slot: slot, extraSlots: extraSlots, requestedCount: batch.count, batchID: batchID,
+                               questions: [], error: error)
         }
+    }
+
+    /// Extracts safe, actionable retry guidance from rejected review decisions.
+    /// Never forwards reviewer text when `safe == false` so unsafe phrasing is
+    /// never echoed back into a subsequent prompt.
+    private static func retryGuidance(from decisions: [QuestionReview]) -> String? {
+        guard let rejected = decisions.first(where: { !$0.approved }) else { return nil }
+        if !rejected.safe {
+            return "Previous attempt failed safety review. Keep content strictly within safe, neutral everyday travel conversation."
+        }
+        var failedDimensions: [String] = []
+        if !rejected.language { failedDimensions.append("language/context-note rules") }
+        if !rejected.scene { failedDimensions.append("tourist role or scene match") }
+        if !rejected.natural { failedDimensions.append("natural conversational phrasing or non-repetition") }
+        if !rejected.answer { failedDimensions.append("single unambiguous answer and clear distractors") }
+        if !rejected.difficulty { failedDimensions.append("difficulty length and complexity limits") }
+        let summary = failedDimensions.isEmpty ? "quality checks" : failedDimensions.joined(separator: ", ")
+        let cleanReason = rejected.reason.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !cleanReason.isEmpty, cleanReason.count <= 160, ContentSafety.isLocallySafe(cleanReason),
+           !cleanReason.contains("```"), !cleanReason.contains("{") {
+            return "Fix \(summary). Reviewer note: \(cleanReason)"
+        }
+        return "Fix \(summary). Recheck tourist role, unique answer, and difficulty constraints."
     }
 
     private static func review(_ questions: [GeneratedQuestion], request: TrainingRequest,
@@ -348,26 +629,53 @@ actor QuestionGenerationService {
                                configuration: ProviderConfiguration) async throws -> (decisions: [QuestionReview], provenance: QuestionReviewProvenance) {
         var provenance = QuestionReviewProvenance(provider: configuration.kind.rawValue, model: configuration.model)
         if let reviewer {
-            // Generation currently sends exactly one validated candidate per chain.
-            guard questions.count == 1, let question = questions.first else { throw TypeSafeReviewError.invalidResponse }
-            let assessment = try await reviewer.assess(question, request: request)
-            try Task.checkCancellation()
-            provenance.policyVersion = TypeSafeReviewClient.policyVersion
-            provenance.jevModel = assessment.model
-            provenance.probabilities = assessment.probabilities
-            switch assessment.disposition {
-            case .approve, .reject:
-                let approved = assessment.disposition == .approve
-                provenance.provider = "typesafe"
-                provenance.model = assessment.model
-                let decision = QuestionReview(questionID: question.id, safe: approved, language: approved,
-                    scene: approved, natural: approved, answer: approved, difficulty: approved,
-                    reason: approved ? "Jev review passed" : "Jev review rejected")
-                return ([decision], provenance)
-            case .needsReview:
-                // Disclosed in Settings: only uncertain valid judgments escalate.
-                // Network/auth/schema failures never silently switch reviewers.
-                break
+            if questions.count == 1, let question = questions.first {
+                let assessment = try await reviewer.assess(question, request: request)
+                try Task.checkCancellation()
+                provenance.policyVersion = TypeSafeReviewClient.policyVersion
+                provenance.jevModel = assessment.model
+                provenance.probabilities = assessment.probabilities
+                switch assessment.disposition {
+                case .approve, .reject:
+                    let approved = assessment.disposition == .approve
+                    provenance.provider = "typesafe"
+                    provenance.model = assessment.model
+                    let decision = QuestionReview(questionID: question.id, safe: approved, language: approved,
+                        scene: approved, natural: approved, answer: approved, difficulty: approved,
+                        reason: approved ? "Jev review passed" : "Jev review rejected")
+                    return ([decision], provenance)
+                case .needsReview:
+                    // Disclosed in Settings: only uncertain valid judgments escalate.
+                    // Network/auth/schema failures never silently switch reviewers.
+                    break
+                }
+            } else {
+                // Multi-question batch with Jev: assess each item concurrently and
+                // escalate only uncertain items to the generation model.
+                var decisions: [QuestionReview] = []
+                var escalated: [GeneratedQuestion] = []
+                for question in questions {
+                    let assessment = try await reviewer.assess(question, request: request)
+                    try Task.checkCancellation()
+                    provenance.policyVersion = TypeSafeReviewClient.policyVersion
+                    provenance.jevModel = assessment.model
+                    switch assessment.disposition {
+                    case .approve, .reject:
+                        let approved = assessment.disposition == .approve
+                        decisions.append(QuestionReview(questionID: question.id, safe: approved, language: approved,
+                            scene: approved, natural: approved, answer: approved, difficulty: approved,
+                            reason: approved ? "Jev review passed" : "Jev review rejected"))
+                    case .needsReview:
+                        escalated.append(question)
+                    }
+                }
+                if escalated.isEmpty {
+                    provenance.provider = "typesafe"
+                    provenance.model = provenance.jevModel ?? TypeSafeReviewClient.model
+                    return (decisions, provenance)
+                }
+                let fallbackDecisions = try await provider.reviewQuestions(escalated, request: request)
+                return (decisions + fallbackDecisions, provenance)
             }
         }
         try Task.checkCancellation()
@@ -439,6 +747,16 @@ actor QuestionGenerationService {
         case .apple:
             guard AppleModelCapability.status(for: "en") == .available else { throw GenerationError.modelUnavailable }
             return .supported
+        case .mlxOnDevice:
+            #if canImport(MLXLLM) && canImport(MLXLMCommon) && canImport(MLXHuggingFace) && canImport(HuggingFace) && canImport(Tokenizers)
+            guard let mlxRuntime else { throw GenerationError.modelUnavailable }
+            return try await MLXQuestionProvider(modelID: configuration.model, runtime: mlxRuntime, usageSink: usageSink).probe()
+            #else
+            throw GenerationError.unsupportedProvider
+            #endif
+        case .localServer:
+            let apiKey = candidateAPIKey ?? secureStore.readAPIKey(for: configuration) ?? ""
+            return try await RemoteAIClient(configuration: configuration, apiKey: apiKey, usageSink: usageSink).probe()
         default:
             let apiKey = candidateAPIKey ?? secureStore.readAPIKey(for: configuration)
             guard let apiKey, !apiKey.isEmpty else { throw GenerationError.missingAPIKey }

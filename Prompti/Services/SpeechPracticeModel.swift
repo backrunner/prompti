@@ -7,15 +7,19 @@ private actor SpeechAudioSession {
     private var owner: UUID?
 
     func activate(for id: UUID) throws {
+        #if os(iOS)
         let session = AVAudioSession.sharedInstance()
         try session.setCategory(.playAndRecord, mode: .measurement, options: [.defaultToSpeaker])
         try session.setActive(true)
+        #endif
         owner = id
     }
 
     func deactivate(for id: UUID) {
         guard owner == id else { return }
+        #if os(iOS)
         try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+        #endif
         owner = nil
     }
 }
@@ -57,7 +61,7 @@ final class SpeechPracticeModel {
 
     func speak(_ text: String, languageCode: String, rate: Float = 0.44) {
         guard !isRecording, !isTranscribing else { return }
-        guard let voice = AVSpeechSynthesisVoice(language: languageCode) else {
+        guard let voice = TTSLocaleResolver.bestVoice(for: languageCode) else {
             errorMessage = String(localized: "No system voice is available for this language.")
             return
         }

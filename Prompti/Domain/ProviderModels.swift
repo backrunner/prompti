@@ -2,6 +2,8 @@ import Foundation
 
 enum ProviderKind: String, Codable, CaseIterable, Identifiable, Sendable {
     case apple
+    case mlxOnDevice
+    case localServer
     // Keep the stored identifier so existing settings and Keychain scopes survive.
     case openRouter = "openRouterOAuth"
     case openAIResponses
@@ -13,6 +15,8 @@ enum ProviderKind: String, Codable, CaseIterable, Identifiable, Sendable {
     var title: String {
         switch self {
         case .apple: "Apple On-Device"
+        case .mlxOnDevice: "MLX On-Device"
+        case .localServer: "Local / Private Server"
         case .openRouter: "OpenRouter"
         case .openAIResponses: "OpenAI Responses"
         case .openAIChat: "OpenAI Chat / Compatible"
@@ -22,7 +26,8 @@ enum ProviderKind: String, Codable, CaseIterable, Identifiable, Sendable {
 
     var defaultBaseURL: String {
         switch self {
-        case .apple: ""
+        case .apple, .mlxOnDevice: ""
+        case .localServer: "http://127.0.0.1:11434"
         case .openRouter: "https://openrouter.ai/api"
         case .openAIResponses, .openAIChat: "https://api.openai.com"
         case .anthropic: "https://api.anthropic.com"
@@ -32,10 +37,23 @@ enum ProviderKind: String, Codable, CaseIterable, Identifiable, Sendable {
     var defaultModel: String {
         switch self {
         case .apple: "system"
+        case .mlxOnDevice: ModelRecommendations.mlx.first?.id ?? "mlx-community/Qwen3-8B-4bit"
+        case .localServer: ""
         case .openRouter: ModelRecommendations.openRouter.models.first?.id ?? "openai/gpt-5.6-luna"
         case .openAIResponses: "gpt-5.6-luna"
         case .openAIChat: "gpt-5.6-luna"
         case .anthropic: "claude-haiku-4-5-20251001"
+        }
+    }
+
+    var isOnDevice: Bool {
+        self == .apple || self == .mlxOnDevice
+    }
+
+    var requiresAPIKey: Bool {
+        switch self {
+        case .apple, .mlxOnDevice, .localServer: false
+        case .openRouter, .openAIResponses, .openAIChat, .anthropic: true
         }
     }
 }

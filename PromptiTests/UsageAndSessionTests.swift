@@ -115,15 +115,17 @@ struct UsageAndSessionTests {
     @Test("Fill errors retain approved questions and leave a retryable remainder")
     func fillFailure() async throws {
         let container = ModelContainerFactory.make(inMemory: true)
-        let fixture = CapabilityProvider(failsAfterRequests: 3)
+        // With hybrid fast-first batching, a 5-question remote fill runs 3 requests (1 + 3 + 1);
+        // failing after 1 request guarantees approved questions are saved while leaving a retryable remainder.
+        let fixture = CapabilityProvider(failsAfterRequests: 1)
         let service = QuestionGenerationService(secureStore: SecureStore(), providerFactory: { _, _ in fixture })
         let request = GenerationCapabilityTests.request(count: 5)
         let state = PracticeSessionState(records: [], request: request, configuration: ProviderConfiguration())
         state.fill(using: service, context: container.mainContext)
         try await waitUntil { !state.isFilling }
-        #expect(state.records.count == 3 && state.hasRemaining)
+        #expect(!state.records.isEmpty && state.records.count < 5 && state.hasRemaining)
         #expect(state.fillError != nil)
-        #expect(try container.mainContext.fetchCount(FetchDescriptor<QuestionRecord>()) == 3)
+        #expect(try container.mainContext.fetchCount(FetchDescriptor<QuestionRecord>()) == state.records.count)
     }
 
     @Test("Inventory respects explanation locale, deduplicates and clears only unused questions")
